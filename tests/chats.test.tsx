@@ -306,16 +306,17 @@ test('a narrow panel drops words before numbers, and lines up', () => {
   const cards = [card('Kitap listesi', 'run', '2 sa 14 dk', '2 sa'), card('Site', 'ask', '9 dk', '9 dk'), card('Bir hayli uzun sohbet adı', null, '3 gün', '3 gün')]
   const lines = (room: number) => tableOf(cards, room).rows.map(({ name, label, time }) => [name, label, time])
 
-  expect(lines(56)).toEqual([['Kitap listesi', 'Komut çalıştırıyor', '2 sa 14 dk'], ['Site', 'Seni bekliyor', '9 dk'], ['Bir hayli uzun sohbet a…', '', '3 gün']])
-  expect(lines(46)[0]).toEqual(['Kitap listesi', 'Komut', '2 sa 14 dk'])
-  expect(lines(43)[0]).toEqual(['Kitap listesi', 'Komut', '2:14 sa'])
-  expect(lines(41)[0]).toEqual(['Kitap listesi', 'Komut', '2 sa'])
-  expect(lines(16)).toEqual([['Kitap li…', '', '2 sa'], ['Site', '', '9 dk'], ['Bir hayl…', '', '3 gün']])
+  expect(lines(57)).toEqual([['Kitap listesi', 'Komut çalıştırıyor', '2 sa 14 dk'], ['Site', 'Seni bekliyor', '9 dk'], ['Bir hayli uzun sohbet a…', '', '3 gün']])
+  expect(lines(47)[0]).toEqual(['Kitap listesi', 'Komut', '2 sa 14 dk'])
+  expect(lines(44)[0]).toEqual(['Kitap listesi', 'Komut', '2:14 sa'])
+  expect(lines(42)[0]).toEqual(['Kitap listesi', 'Komut', '2 sa'])
+  expect(lines(17)).toEqual([['Kitap li…', '', '2 sa'], ['Site', '', '9 dk'], ['Bir hayl…', '', '3 gün']])
 
-  for (let room = 16; room < 60; room++) {
+  // `1 gün` is a hair wider than five cells on the person's screen, and broke in two
+  for (let room = 17; room < 60; room++) {
     const { name, label, time, rows } = tableOf(cards, room)
     expect(name + time + 2 + (label > 0 ? label + 2 : 0)).toBe(room)
-    expect(rows.every(row => row.name.length <= name && row.label.length <= label && row.time.length <= time)).toBe(true)
+    expect(rows.every(row => row.name.length <= name && row.label.length <= label && row.time.length < time)).toBe(true)
   }
   expect([cut('Bilgisayar', 10), cut('Bilgisayar düzeni', 11), cut('😀😀😀', 2)]).toEqual(['Bilgisayar', 'Bilgisayar…', '😀…'])
 })

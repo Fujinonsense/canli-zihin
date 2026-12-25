@@ -34,8 +34,9 @@ const BASE: ThemeSetArgs = {
 export const LOOKS: readonly ThemeSetArgs[] = [
   {
     ...BASE,
-    // the app's own panels are frosted; between them the scene is bare, with nothing laid over it
-    backdrop: { scene: SCENE, glass: { blur: 18, tint: '#0c0f1c', opacity: 0.74 } },
+    // The app lays a veil as blurred and as dark as this behind the whole column of text. The
+    // bubbles carry the words, so there is none; its sidebar and bars keep a frost of their own.
+    backdrop: { scene: SCENE, glass: { blur: 0, tint: '#0c0f1c', opacity: 0 } },
     style: {
       Text: { fontSize: 16, lineHeight: 26 },
       UserMessage: {

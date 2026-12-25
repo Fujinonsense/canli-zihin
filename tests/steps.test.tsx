@@ -425,6 +425,20 @@ test("the mark at a file's start stays through the button", async ($, on) => {
   await ui.unmount()
 })
 
+test('the close look answers in words the app takes, and its card shows both pictures', async ($, on) => {
+  engine(on)
+  const picture = { png: PIXEL, width: 640, height: 400 }
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ whole: picture, near: picture, size: [1395, 1009], area: [1, 2, 30, 40] }), stderr: '' } }) as never)
+  await $.session.start(START)
+  const input = { file_path: 'C:\\resim\\a.png', x: 1, y: 2, width: 30, height: 40 }
+  const ran = await $.tool.run({ tool: 'mcp__canli-zihin__buyut', tool_use_id: 'l1', ...input } as never)
+  expect(ran.result).toBe('C:\\resim\\a.png 1 2 30 40')
+  expect(ran.content?.map(({ type }) => type)).toEqual(['text', 'image'])
+  const ui = await mount($, [ended('l1', 'mcp__canli-zihin__buyut', input, ran.result)])
+  expect(await ui.findAll({ type: 'Image' })).toHaveLength(2)
+  await ui.unmount()
+})
+
 test('the close look opens pictures of this computer only', async () => {
   const never = { process: { run: () => { throw new Error('ran') } } } as never
 

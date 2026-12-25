@@ -30,7 +30,7 @@ const TICK = 33
 const ROWS = 3
 /** The hole's own part, in rows, and the tokens' under it. */
 export const HOLE_ROWS = ROWS + 7
-const TOKEN_ROWS = 7.4
+export const TOKEN_ROWS = 7.4
 export const heightOf = (told: Pick<HudProps, 'tokens'>) => HOLE_ROWS + (told.tokens === null ? 0 : TOKEN_ROWS)
 const HOURS_ROWS = 1.7
 const CW = 7.2
@@ -181,8 +181,12 @@ export default function Hud(told: HudProps, surface: ClientSurface<Show>) {
       </Box>
       <Box height={0.4} />
       <Box width={told.columns} justifyContent="space-between" gap={2}>
-        <Text bold color={blend('#f1effa', told.color, grown)}>{grown > 0 ? `${told.name} boyuna ulaştı` : told.title}</Text>
-        {told.streak !== '' && <Text bold={told.times > 1} color={told.times > 1 ? told.color : SOFT}>{told.streak}</Text>}
+        <Text bold color={blend('#f1effa', told.color, grown)} wrap="truncate-end">{grown > 0 ? `${told.name} boyuna ulaştı` : told.title}</Text>
+        {told.streak !== '' && (
+          <Box flexShrink={0}>
+            <Text bold={told.times > 1} color={told.times > 1 ? told.color : SOFT}>{told.streak}</Text>
+          </Box>
+        )}
       </Box>
       <Text color={told.lineColor} wrap="truncate-end">{told.line}</Text>
       <Text color={SOFT} wrap="truncate-end">{told.next}</Text>

@@ -357,7 +357,8 @@ export function tableOf(cards: readonly Card[], room: number): Table {
   const tables = forms.map(form => {
     const rows = cards.map(card => ({ card, label: card.kind === null || form.label === null ? '' : form.label[card.kind], time: form.time(card) }))
     const label = longest(rows.map(row => row.label))
-    const time = longest(rows.map(row => row.time))
+    // a cell to spare: some letters are a hair wider than one, and `1 gün` would break in two
+    const time = longest(rows.map(row => row.time)) + 1
 
     return { label, time, name: room - time - 2 - (label > 0 ? label + 2 : 0), rows }
   })

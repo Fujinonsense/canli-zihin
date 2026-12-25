@@ -53,6 +53,8 @@ const FIRE: Record<Kind, readonly [number, number, number]> = {
 const HURT = [1, 0.09, 0.12] as const
 /** Points of gutter that the scene takes as 1. */
 const ROOM = 2400
+/** The gutter of a phone, which has none: the scene holds itself back there. */
+export const PHONE = -ROOM
 
 /** What the scene is told. An idle hole burns low in colours of its own. */
 export function sceneOf({ kind, last, beat, isHurt, isCheering }: Mood, { points, streak }: Game, room: number) {

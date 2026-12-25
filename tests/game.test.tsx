@@ -4,9 +4,9 @@ import type { Engine } from 'claude-code/testing'
 
 import { sceneOf } from '../hooks/activity'
 import { BLANK, discovered, FULL, gameOf, HOLES, levelOf, sayable, stepped, sunsOf, thrown } from '../hooks/game'
-import { blend, isMoving, massAt, played, stretches } from '../hooks/hud'
+import { blend, heightOf, isMoving, massAt, played, stretches } from '../hooks/hud'
 import type { HudProps } from '../hooks/hud'
-import { SCENE } from '../hooks/look'
+import { LOOKS, SCENE } from '../hooks/look'
 import { pictureOf, SKY } from '../hooks/sky'
 import type { Game, Mood } from '../types'
 
@@ -17,7 +17,7 @@ const BACKDROP = {
 } as const
 const beside = (maxColumns: number) => ({
   plugin: 'canli-zihin', component: 'BesidePrompt', requestId: 'canli-zihin', surface: 'desktop',
-  props: { maxColumns, floatRows: 60, floatColumns: 260, isWorking: true, view: {} },
+  props: { maxColumns, floatRows: 14, floatColumns: 260, isWorking: true, view: {} },
 }) as const
 const GREEN = 'bun test v1.2\n\n 55 pass\n 0 fail\nRan 55 tests across 3 files. [0.67s]'
 
@@ -242,6 +242,51 @@ test('each finished step feeds the hole and lets one star go', async ($, on) => 
   expect(disk.value).toMatchObject({ points: 14, streak: 0, best: 2, steps: 3 })
   expect((await told()).line).not.toContain('keşif')
   await ui.unmount()
+})
+
+test('a narrow display says the streak in few words, and nothing in it wraps', async ($, on) => {
+  const { clock } = engine(on, { points: 4300, streak: 0, best: 357, steps: 800, found: {} })
+  answers = {}
+  await $.session.start(START)
+  await $.turn.start({ text: 'selam', turnId: 't1' })
+
+  for (let step = 0; step < 27; step++) {
+    await run($, `n${step}`)
+  }
+  await clock.advance(10)
+  const told = async (maxColumns: number) => {
+    const ui = await $.ui.mount(beside(maxColumns) as never)
+    const { props } = (await ui.find({ type: 'Client' }))?.props as { props: HudProps }
+    await ui.unmount()
+
+    return props
+  }
+  const [wide, narrow] = [await told(76), await told(40)]
+  expect(wide.streak).toMatch(/^hatasız 27 adım, puan x3$/)
+  expect(narrow.streak).toMatch(/^27 adım, x3$/)
+  expect(narrow.title).toBe(wide.title)
+  expect(narrow.title.length + 2 + narrow.streak.length).toBeLessThanOrEqual(narrow.columns)
+})
+
+test('the display with the tokens fits into the most room the app gives', () => {
+  const tokens = { hours: [], sums: [] }
+  expect(heightOf({ tokens })).toBeLessThanOrEqual(14 + 4 - 0.5)
+  expect(heightOf({ tokens: null })).toBeLessThan(heightOf({ tokens }))
+})
+
+test('nothing veils the scene behind the text, but on a phone, which draws no bubbles', async ($, on) => {
+  expect(LOOKS[0]?.backdrop).toMatchObject({ scene: SCENE, glass: { blur: 0, opacity: 0 } })
+  engine(on)
+  await $.session.start(START)
+  const veilOn = async (surface: 'desktop' | 'mobile') => {
+    const ui = await $.ui.mount({ ...BACKDROP, requestId: surface, surface } as never)
+    const [shader, still] = [await ui.find({ type: 'Shader' }), await ui.find({ type: 'Svg' })]
+    await ui.unmount()
+
+    return [(shader?.props.values as { room: number }).room, String(still?.props.source).endsWith('opacity="0.74"/></svg>')]
+  }
+  expect(await veilOn('desktop')).toEqual([0, false])
+  expect(await veilOn('mobile')).toEqual([-1, true])
 })
 
 test('a turn of some steps turns up a sight, and the next turn clears it', async ($, on) => {

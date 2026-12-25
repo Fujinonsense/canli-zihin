@@ -345,7 +345,8 @@ test('a long prompt being typed does not take the tokens out of the display', as
 
     return height
   }
-  const [tall, typing, typed, small] = [await heightAt(48), await heightAt(38), await heightAt(20), await heightAt(38, 200)]
+  // 14 is the most the app ever tells of, however tall the window
+  const [tall, typing, typed, small] = [await heightAt(14), await heightAt(9), await heightAt(4), await heightAt(13, 200)]
   expect(typing).toBe(tall)
   expect(typed).toBe(small)
   expect((tall ?? 0) - (small ?? 0)).toBeGreaterThan(7)

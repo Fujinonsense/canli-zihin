@@ -20,10 +20,11 @@ import type { Buffer } from 'claude-code/shader'
  * What the mod says of the work: its colour, and how hot the fire burns. Under 0.4 it is idle
  * and shows its own colours, 1 is work, rising past 1.5 sends a wave out, and past 2.5 the
  * poles light up too. `beat` flips at each finished step, `mass` is how big the hole has
- * grown, `fever` how long the run without an error is, and `room` the gutter's width.
+ * grown, `fever` how long the run without an error is, and `room` the gutter's width, or -1
+ * on a phone: it draws no bubbles, so there the scene is held back for the words that lie on it.
  */
 const work = values({
-  r: [0, 1], g: [0, 1], b: [0, 1], heat: [0, 3], beat: [0, 1], mass: [0, 1], fever: [0, 1], room: [0, 1],
+  r: [0, 1], g: [0, 1], b: [0, 1], heat: [0, 3], beat: [0, 1], mass: [0, 1], fever: [0, 1], room: [-1, 1],
 })
 
 const TAU = 2 * PI
@@ -218,7 +219,8 @@ function threads(x: number, y: number, per: number, layers: number, salt: number
 /**
  * The Milky Way, laid flat: across runs along its plane, up is off it. Clouds of stars too many
  * to tell apart, glowing gas, and the dust before them that reddens and hides both. Made once.
- * Held as its square root, which eight bits carry without visible steps.
+ * Held as its square root, which eight bits carry without visible steps. The last number is how
+ * far the grain below is pushed aside, so that its own repeats never show.
  */
 const night = buffer({ size: [1024, 1024], filter: 'mipmap', wrap: 'repeat', once: true }, p => {
   const { x, y } = p.uv
@@ -247,9 +249,44 @@ const night = buffer({ size: [1024, 1024], filter: 'mipmap', wrap: 'repeat', onc
     sqrt((stars * 0.36 + fringe * 0.02 + rose * 1.2 + teal * 0.02) * exp(-1.1 * dust) + 0.0016),
     sqrt((stars * 0.272 + fringe * 0.026 + rose * 0.15 + teal * 0.3) * exp(-1.65 * dust) + 0.0021),
     sqrt((stars * 0.2 + fringe * 0.055 + rose * 0.42 + teal * 0.66) * exp(-2.1 * dust) + 0.0068),
+    wx + 0.5,
+  )
+})
+
+const GRAIN = 4 // how many times the grain goes round the sky: together they are as fine as 4096 points across
+
+/** The fine grain of the gas: bright threads, billows, and dark veins. Laid over the night, it
+ * holds a detail for every point of the screen, which the night alone is too coarse for. */
+const grain = buffer({ size: [1024, 1024], filter: 'mipmap', wrap: 'repeat', once: true }, p => {
+  const { x, y } = p.uv
+  const wx = cloud(x, y, 5, 4, 131) - 0.5
+  const wy = cloud(x + 0.41, y + 0.41, 5, 4, 137) - 0.5
+
+  return vec4(
+    smoothstep(0.2, 0.85, threads(x + wx * 0.24, y + wy * 0.24, 9, 7, 149)),
+    smoothstep(0.25, 0.75, cloud(x - wx * 0.3, y - wy * 0.3, 14, 6, 163)),
+    smoothstep(0.35, 0.9, threads(x + wy * 0.34, y + wx * 0.34, 7, 7, 173)),
     1,
   )
 })
+
+/** The gas at a place in the sky, `spread` sky units to a pixel. */
+function gasAt(along: number, over: number, spread: number): Rgb {
+  const texels = (spread * 1024) / WRAP
+  const haze = night.sample(vec2(along, over), log(max(texels, 1)) * 1.442695)
+  const aside = (haze.w - 0.5) * 0.25
+  const fine = grain.sample(vec2(along * GRAIN + aside, over * GRAIN - aside), log(max(texels * GRAIN, 1)) * 1.442695)
+  // what is thin lets more light through, and dust takes the blue first
+  const thick = (fine.x - 0.39) * 1.1 + (fine.y - 0.54) * 0.75 - (fine.z - 0.22) * 0.75
+
+  const light = exp(thick)
+
+  return rgb(
+    haze.x * haze.x * haze.x * light,
+    haze.y * haze.y * haze.y * light * (1 + thick * 0.12),
+    haze.z * haze.z * haze.z * light * (1 + thick * 0.25),
+  )
+}
 
 // ---------------------------------------------------------------------------------------
 // what moves: one small buffer, stepped with the clock
@@ -574,7 +611,8 @@ function stage() {
   const room = work.room > 0.004 ? min(work.room * ROOM, rest) : rest
   const shadow = max(min(room * mix(0.108, 0.225, work.mass), size.y * 0.17), 34)
 
-  return { x: end + room / 2, y: size.y * 0.6, unit: shadow / RIM }
+  // in a low window it hangs higher, clear of the display at the foot
+  return { x: end + room / 2, y: max(size.y * 0.6, min(size.y * 0.72, 330 + shadow)), unit: shadow / RIM }
 }
 
 /** A place on the screen as the disk has it: its angle and distance about the hole. */
@@ -755,11 +793,8 @@ function skyward(qx: number, qy: number) {
   }
 }
 
-/**
- * What flies in, what shoots out, and the gas of the night behind. All of it glows, so half the
- * points are plenty. The last number is the gas's share of the light.
- */
-const lights = buffer({ scale: 0.5, float: 16 }, p => {
+/** What flies in and what shoots out. All of it glows, so few points are plenty. */
+const lights = buffer({ scale: 0.4, float: 16 }, p => {
   const at = stage()
   const roll = rocked()
   const x = (p.point.x - at.x) / at.unit
@@ -770,27 +805,10 @@ const lights = buffer({ scale: 0.5, float: 16 }, p => {
   const sum = rgb(0, 0, 0)
   beams(across, up, state.at(vec2(0, 0)).z, rgb(work.r, work.g, work.b), beam)
   flights(across, up, 1 / at.unit, sum)
-  // the display stands at the foot of the gutter, taller where the tokens fit: the lower beam ends above it
-  const tall = smoothstep(740, 840, size.y)
-  const clear = smoothstep(mix(190, 310, tall), mix(400, 500, tall), p.point.y)
+  // the display stands at the foot of the gutter: the lower beam ends above it
+  const clear = smoothstep(310, 500, p.point.y)
 
-  const ages = state.at(vec2(0, 0))
-  const { b, qx, qy } = sight({ x, y, roll, nod: 0 }, rippleAt(x, y, ages.y), ages.y)
-  const { t, over, drift } = skyward(qx, qy)
-  const spread = max(fwidth(qx), fwidth(qy))
-  const haze = night.sample(vec2(t + drift * 8, over), log(max((spread * 1024) / WRAP, 1)) * 1.442695)
-  // it glows round the hole and stays low where the text is, and the fire lights what is near it
-  const lit = mix(0.5, 1.7, openness(p.point.x, p.point.y))
-  const near = exp(-min(b / 7, 40)) * burn() * 2
-  const gr = haze.x * haze.x * haze.x * (lit + near * work.r)
-  const gg = haze.y * haze.y * haze.y * (lit + near * work.g)
-  const gb = haze.z * haze.z * haze.z * (lit + near * work.b)
-  const lr = sum.r + beam.r * clear
-  const lg = sum.g + beam.g * clear
-  const lb = sum.b + beam.b * clear
-  const gas = gr + gg + gb
-
-  return vec4(gr + lr, gg + lg, gb + lb, gas / max(gas + lr + lg + lb, 0.000001))
+  return vec4(sum.r + beam.r * clear, sum.g + beam.g * clear, sum.b + beam.b * clear, 1)
 })
 
 /** The unshaded scene, in linear light. */
@@ -835,28 +853,36 @@ const hole = buffer({ float: 16 }, p => {
       through *= 1 - f.cover
     }
   }
-  // what glows, and how much of it is the gas of the night, which the disk hides
+  // the disk hides the night, but not what glows before it
   const glow = lights.sample(p.uv)
 
   if (b > RIM) {
     const sky = through * smoothstep(RIM, RIM + 0.5, b)
     const spread = max(fwidth(qx), fwidth(qy))
     const open = openness(p.point.x, p.point.y)
-    const gas = glow.w * sky
     const { t, over, drift } = skyward(qx, qy)
+    const gas = gasAt(t + drift * 8, over, spread)
+    // it glows round the hole and stays low where the text is, and the fire lights what is near it
+    const lit = mix(0.5, 1.7, open)
+    const near = exp(-min(b / 7, 40)) * mood.heat * 2
+    // under the text only its brightest places are held back, so that loose words read everywhere
+    const held = 1 / (1 + max(gas.r, max(gas.g, gas.b)) * 7 * max(1 - open * 2.2, 0))
+    gas.r *= held * (lit + near * work.r)
+    gas.g *= held * (lit + near * work.g)
+    gas.b *= held * (lit + near * work.b)
     const seen = rgb(0, 0, 0)
     // the galaxy itself is made of stars: a fine dust of them, only where it shines
-    scatter(fract(t + drift * 8), over, 420, 733, spread, min(9 * glow.w * glow.y, 2.2), seen)
+    scatter(fract(t + drift * 8), over, 420, 733, spread, min(9 * gas.g, 2.2), seen)
     scatter(fract(t + drift * 8), over, 200, 11, spread, 1.7, seen)
     scatter(fract(t + drift * 9), over, 76, 401, spread, 4.2, seen)
     const lamps = rgb(0, 0, 0)
     beacons(fract(t + drift * 11), over, spread, lamps)
     // stars crowd where the galaxy shines, and dust hides them as it hides the galaxy
-    const sharp = sky * mix(0.55, 1.1, open) * min(0.34 + 5.5 * glow.w * glow.x, 1.6)
+    const sharp = sky * mix(0.55, 1.1, open) * min(0.34 + 5.5 * gas.r, 1.6)
     const bright = sky * mix(0.22, 1, open)
-    sum.r += glow.x * gas + seen.r * sharp + lamps.r * bright
-    sum.g += glow.y * gas + seen.g * sharp + lamps.g * bright
-    sum.b += glow.z * gas + seen.b * sharp + lamps.b * bright
+    sum.r += gas.r * sky + seen.r * sharp + lamps.r * bright
+    sum.g += gas.g * sky + seen.g * sharp + lamps.g * bright
+    sum.b += gas.b * sky + seen.b * sharp + lamps.b * bright
   }
   // the light that all but fell in: a hair-thin ring on the shadow's edge
   const off = (b - RIM * 1.004) / 0.017
@@ -868,9 +894,9 @@ const hole = buffer({ float: 16 }, p => {
   sum.r += light * (0.25 + mood.hue.r)
   sum.g += light * (0.25 + mood.hue.g)
   sum.b += light * (0.25 + mood.hue.b)
-  sum.r += glow.x * (1 - glow.w)
-  sum.g += glow.y * (1 - glow.w)
-  sum.b += glow.z * (1 - glow.w)
+  sum.r += glow.x
+  sum.g += glow.y
+  sum.b += glow.z
 
   return vec4(max(sum.r, 0), max(sum.g, 0), max(sum.b, 0), 1)
 })
@@ -932,6 +958,7 @@ function shown(light: number): number {
 }
 
 const view = picture(p => {
+  const veil = work.room < 0 ? 0.74 : 0
   const { x, y } = p.uv
   const c = hole.at(p.cell)
   const more = bloom.sample(p.uv)
@@ -940,11 +967,11 @@ const view = picture(p => {
   const speck = (fract(52.9829189 * fract(p.pixel.x * 0.06711056 + p.pixel.y * 0.00583715)) - 0.5) / 255
 
   return vec4(
-    clamp(shown(c.x + more.x) * edge + speck, 0, 1),
-    clamp(shown(c.y + more.y) * edge + speck, 0, 1),
-    clamp(shown(c.z + more.z) * edge + speck, 0, 1),
+    clamp(mix(shown(c.x + more.x) * edge, 0.047, veil) + speck, 0, 1),
+    clamp(mix(shown(c.y + more.y) * edge, 0.059, veil) + speck, 0, 1),
+    clamp(mix(shown(c.z + more.z) * edge, 0.11, veil) + speck, 0, 1),
     1,
   )
 })
 
-export default shader({ fps: 60, passes: [orbits, weave, night, state, skin, lights, hole, spill, bloom, view] })
+export default shader({ fps: 60, passes: [orbits, weave, night, grain, state, skin, lights, hole, spill, bloom, view] })

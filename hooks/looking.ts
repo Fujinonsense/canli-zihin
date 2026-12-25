@@ -88,10 +88,3 @@ export async function lookAt($: EngineInterface, input: Record<string, unknown>)
 
   return { ...(JSON.parse(stdout) as Omit<Look, 'file'>), file }
 }
-
-/** A stored look, as far as the record holds a whole one. */
-export function lookOf(output: unknown): Look | null {
-  const look = (typeof output === 'object' && output !== null ? output : {}) as Partial<Look>
-
-  return typeof look.file === 'string' && typeof look.whole?.png === 'string' && typeof look.near?.png === 'string' ? (look as Look) : null
-}

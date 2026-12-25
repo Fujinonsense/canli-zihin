@@ -3,7 +3,6 @@ import type { EngineInterface, RenderInput, RenderNode } from 'claude-code'
 
 import type { Kind, Undone } from '../types'
 import { COLORS } from './activity'
-import { lookOf } from './looking'
 import type { Look } from './looking'
 import { changeOf, measuresOf, openedBy, sourcesOf, takenBack, testsOf, textOf } from './results'
 import type { Change, Measure, Side, Source, Test, Tests } from './results'
@@ -134,7 +133,7 @@ async function pictureOf($: EngineInterface, input: unknown, output: unknown, se
   }
 }
 
-async function stepOf($: EngineInterface, { tool, input, output, isErrored, isInterrupted }: Call, seenAt: number | null): Promise<Step | null> {
+async function stepOf($: EngineInterface, { tool_use_id: id = '', tool, input, output, isErrored, isInterrupted }: Call, seenAt: number | null): Promise<Step | null> {
   if (isInterrupted || output === undefined) {
     return null
   }
@@ -152,7 +151,7 @@ async function stepOf($: EngineInterface, { tool, input, output, isErrored, isIn
   if (tool === 'Read') {
     return pictureOf($, input, output, seenAt)
   }
-  const look = tool.endsWith('__buyut') ? lookOf(output) : null
+  const look = looks.get(id) ?? null
   const change = changeOf(tool, output)
   const list = sourcesOf(tool, output)
 
@@ -170,6 +169,13 @@ function keep<T>(map: Map<string, T>, id: string, value: T, most: number) {
     }
     map.delete(oldest)
   }
+}
+
+/** The looks taken since the mod was loaded: their record in the chat holds words alone. */
+const looks = new Map<string, Look>()
+
+export function keepLook(id: string, look: Look) {
+  keep(looks, id, look, 40)
 }
 
 /** The run before this one of mostly the same tests, both seen as they ran. */

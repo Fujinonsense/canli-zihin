@@ -2,20 +2,20 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Card, Found, Gain, Game, Kind, Mood, Run, Span, Spent, Turn } from '../types'
-import { COLORS, ENDS, kindOf, LABELS, sceneOf } from './activity'
+import { COLORS, ENDS, kindOf, LABELS, PHONE, sceneOf } from './activity'
 import { EACH, fitting, tableOf } from './chats'
 import { countOn, LEDGER } from './count'
 import { BLANK, discovered, gameOf, levelOf, sayable, stepped, sunsOf, thrown, timesOf, wayOf } from './game'
 import type { Fed } from './game'
-import { heightOf } from './hud'
+import { heightOf, HOLE_ROWS, TOKEN_ROWS } from './hud'
 import type { HudProps } from './hud'
 import { LOOKS, problems, SCENE } from './look'
 import { LOOK_SPEC, lookAt } from './looking'
 import { testsOf, textOf } from './results'
 import { pictureOf, RANKS, SKY } from './sky'
 import { SPENDING, spendingPanel } from './spending'
-import { askedFor, cardsOf, nextStep } from './steps'
-import { STILL } from './still'
+import { askedFor, cardsOf, keepLook, nextStep } from './steps'
+import { STILL, VEILED } from './still'
 import { slotsOf } from './timeline'
 import type { Span as Stretch } from './timeline'
 import { ledgerOf, limitsOf, sizeOf, spentOf, tokensText, totalOf } from './tokens'
@@ -68,9 +68,8 @@ const TRIES = 8
 const LOOKS_EACH = 5
 const PACE = 60_000
 const PACE_OPEN = 8_000
-/** Rows over the prompt that the display needs before it shows the tokens too, and those it keeps them in while a long prompt is typed. */
-const TALL = 44
-const STILL_TALL = 26
+/** Rows over the prompt that the display keeps the tokens in while a long prompt is typed. The app never tells of more than 14. */
+const STILL_TALL = 6
 /** Points across a character cell beside the prompt. */
 const CELL = 7.2
 /** The hole's own display: its width at most, and at least. */
@@ -407,7 +406,7 @@ function follow($: EngineInterface) {
 function isTall(columns: number, rows: number): boolean {
   live.reach = { columns, rows: live.reach.columns === columns ? Math.max(live.reach.rows, rows) : rows }
 
-  return live.reach.rows >= TALL && rows >= STILL_TALL
+  return live.reach.rows + PROMPT_ROWS - FOOT >= HOLE_ROWS + TOKEN_ROWS && rows >= STILL_TALL
 }
 
 /** Starts looking at the hole and the other chats, or stops, as the two switches stand. */
@@ -468,15 +467,17 @@ async function display($: EngineInterface, columns: number, hasTokens: boolean):
   const { nth } = wayOf(now.points)
   const times = timesOf(now.streak)
   const count = Object.keys(now.found).length
+  const title = `${nth > 1 ? `${nth}. delik, ` : ''}${here.name}`
+  const streak = now.streak < 3 ? '' : `hatasız ${now.streak} adım${times > 1 ? `, puan x${times}` : ''}`
+  const isWide = title.length + 2 + streak.length <= columns
 
   return {
-    columns, share, times,
+    columns, share, times, title,
     tokens: hasTokens ? await pulse($, columns) : null,
     suns: sunsOf(now.points),
     name: here.name,
-    title: `${nth > 1 ? `${nth}. delik, ` : ''}${here.name}`,
     color: COLORS[kind ?? last],
-    streak: now.streak < 3 ? '' : `hatasız ${now.streak} adım${times > 1 ? `, puan x${times}` : ''}`,
+    streak: isWide || streak === '' ? streak : `${now.streak} adım${times > 1 ? `, x${times}` : ''}`,
     line: sight === undefined || seen === null ? here.fact : `${seen.isNew ? `Yeni keşif ${count}/${SKY.length}` : 'Yine buldu'}: ${sight.name}, ${sight.rank}, +${seen.points}`,
     lineColor: sight === undefined ? '#c9c8dc' : RANKS[sight.rank],
     next: sight !== undefined ? sight.fact
@@ -686,9 +687,11 @@ export const register: Register = on => {
     try {
       const look = await lookAt($, e)
       const [x, y, width, height] = look.area
+      keepLook(e.tool_use_id, look)
 
       return {
-        result: look,
+        // the app takes words alone here; the pictures go to the model below, and to the card from what was just kept
+        result: `${look.file} ${look.area.join(' ')}`,
         content: [
           { type: 'text', text: `${look.file} is ${look.size[0]} x ${look.size[1]} px. This is x ${x}, y ${y}, ${width} x ${height} px of it.` },
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: look.near.png } },
@@ -706,11 +709,13 @@ export const register: Register = on => {
       return next(e)
     }
     const { Shader, Svg } = $.ui.resolve(e)
-    const values = sceneOf(await read($, mood), await read($, game), e.surface === 'desktop' ? await read($, room) : 0)
+    // A phone draws no bubbles, so there the words lie on the scene itself.
+    const isPhone = e.surface === 'mobile'
+    const values = sceneOf(await read($, mood), await read($, game), isPhone ? PHONE : await read($, room))
 
     return (
       <Shader module="./hole.ts" values={values}>
-        <Svg source={STILL} alt="Yazının sağındaki boşlukta, ateşten diskiyle bir kara delik" />
+        <Svg source={isPhone ? VEILED : STILL} alt="Yazının sağındaki boşlukta, ateşten diskiyle bir kara delik" />
       </Shader>
     )
   })
@@ -881,15 +886,15 @@ export const register: Register = on => {
               <Box flexDirection="column" height={EACH}>
                 <Box gap={2} height={1}>
                   <Box width={table.name} flexGrow={1}>
-                    <Text bold={card.isHere} color={card.kind === null ? '#aeadc6' : '#f1effa'}>{name}</Text>
+                    <Text bold={card.isHere} color={card.kind === null ? '#aeadc6' : '#f1effa'} wrap="truncate-end">{name}</Text>
                   </Box>
                   {table.label > 0 && (
                     <Box width={table.label}>
-                      <Text color={card.kind === null ? '#aeadc6' : COLORS[card.kind]}>{label}</Text>
+                      <Text color={card.kind === null ? '#aeadc6' : COLORS[card.kind]} wrap="truncate-end">{label}</Text>
                     </Box>
                   )}
                   <Box width={table.time} justifyContent="flex-end">
-                    <Text color={card.kind === null ? '#aeadc6' : '#f1effa'}>{time}</Text>
+                    <Text color={card.kind === null ? '#aeadc6' : '#f1effa'} wrap="truncate-end">{time}</Text>
                   </Box>
                 </Box>
                 <Box width="100%" height={0.35} backgroundColor={TRACK}>
