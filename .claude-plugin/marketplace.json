@@ -1,0 +1,12 @@
+{
+  "name": "canli-zihin",
+  "owner": {
+    "name": "Fujinonsense"
+  },
+  "plugins": [
+    {
+      "name": "canli-zihin",
+      "source": "./"
+    }
+  ]
+}

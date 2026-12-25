@@ -1,0 +1,10 @@
+{
+  "name": "canli-zihin",
+  "version": "0.6.0",
+  "description": "What Claude does, drawn as cards in the conversation: the change with an undo button, the tests, the place it looked at; a timeline for every open chat, and a black hole beside the text that eats each finished step and grows",
+  "author": {
+    "name": "Fujinonsense"
+  },
+  "repository": "https://github.com/Fujinonsense/canli-zihin",
+  "types": "./types/index.d.ts"
+}
