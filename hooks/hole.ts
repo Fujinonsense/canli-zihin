@@ -31,6 +31,7 @@ const TAU = 2 * PI
 const RIM = 2.5980762 // the impact parameter of the last ray that gets away
 const INNER = 2.35 // where the disk starts
 const OUTER = 13 // ...and ends
+const HELD = 3 // how firmly its fire is held back behind the text
 const TURNOVER = 26 // the disk's grain is worn by the shear, and laid anew, over this long
 const COMETS = 8
 const FLY = 1.7 // seconds a star takes from the text to the disk
@@ -39,6 +40,10 @@ const LIFE = FLY + FALL
 const ARRIVE = 5.8 // where on the disk it lands
 const ROLL = 0.24 // how far the disk leans, its bright side up and away from the text
 const ROOM = 2400 // points of gutter that `room` holds as 1
+const FULL = 740 // points: a message box narrower than this fills its chat, and has no gutter
+const SLIT = 24 // points of gutter there are then
+const GLIDE = 300 // points a second the hole moves at most...
+const DIMMED = 12 // ...and how firmly its fire is held back then
 const JETS = 4.4 // seconds the poles stay lit
 const REST = 0.5 // a press this soon after the last throws no star: many at once would flicker
 const DRIFT = 0.00042 // a night a second; after a whole one the same sky is back
@@ -364,10 +369,11 @@ const START = 0.295 // ...and how far along it, at first
 
 // Bottom row: 0 the disk's flow, then the ages of the last wave, the last jets and the last star
 // thrown in; 1 the next star's slot, then `beat` and `heat` as they were, `heat` plus 1 so that 0
-// means a fresh start; 2 how the disk is held; 3 where the hole hangs, and how far from it the last
-// wave has come; 4 which way the Milky Way runs on the screen, in nights a point, how far it has
-// drifted, and how brightly that wave shines. Top row: a star a texel, as its angle, its age (0 for
-// none), its colour and, until it lands, how far out it set off.
+// means a fresh start; 2 how the disk is held, how much of the hole the text has, and whether it is
+// on its way; 3 where the hole hangs, and how far from it the last wave has come; 4 which way the
+// Milky Way runs on the screen, in nights a point, how far it has drifted, and how brightly that wave
+// shines. Top row: a star a texel, as its angle, its age (0 for none), its colour and, until it
+// lands, how far out it set off.
 const state: Buffer = buffer({ size: [COMETS, 2], float: 32, filter: 'nearest' }, p => {
   const tick = min(dt, 0.05)
   const flow = still > 0.5 ? 0 : tick
@@ -419,12 +425,26 @@ const state: Buffer = buffer({ size: [COMETS, 2], float: 32, filter: 'nearest' }
   const pose = posed()
 
   if (column < 2.5) {
-    return vec4(pose.roll, pose.tilt, 0, 0)
+    const goal = stage()
+    const at = hung()
+    const offX = goal.x - at.x
+    const offY = goal.y - at.y
+    const flies = smoothstep(20, 160, sqrt(offX * offX + offY * offY))
+
+    return isNew || still > 0.5 ? vec4(pose.roll, pose.tilt, goal.tucked, 0) :
+      vec4(pose.roll, pose.tilt, mix(kept.z, goal.tucked, 1 - exp(-tick * 2)), mix(kept.w, flies, 1 - exp(-tick * 7)))
   }
   if (column < 3.5) {
-    const at = stage()
+    const goal = stage()
+    const goX = goal.x - kept.x
+    const goY = goal.y - kept.y
+    // it glides to a new place, and is there at once when it starts or may not move
+    const step = isNew || still > 0.5 ? 1 :
+      min(1 - exp(-tick * 2.2), (GLIDE * tick) / (sqrt(goX * goX + goY * goY) + 0.001))
 
-    return vec4(at.x, at.y, at.unit, ages.y * 900 + 40)
+    return vec4(
+      mix(kept.x, goal.x, step), mix(kept.y, goal.y, step), mix(kept.z, goal.unit, step), ages.y * 900 + 40,
+    )
   }
 
   return vec4(
@@ -634,20 +654,34 @@ function rowsTop(): number {
   return composer.w > 0.01 ? composer.w * size.y : 90
 }
 
-/** The hole hangs in the middle of the gutter to the right of the text, and grows there. */
+/**
+ * Where the hole is bound for: the middle of the gutter to the right of the text, where it grows.
+ * A panel opened beside the chat takes that gutter away. Then the hole comes in behind the text,
+ * as far as it must to stay whole, and roams there: the words have bubbles of their own, and it
+ * shows between them. `tucked` is how much of it the text has: 0 in a wide gutter, 1 without one.
+ */
 function stage() {
   const end = columnEnd()
+  const wide = end - columnStart()
   const rest = max(size.x - end, 0)
-  const room = work.room > 0.004 ? min(work.room * ROOM, rest) : rest
-  const shadow = max(min(room * mix(0.108, 0.225, work.mass), size.y * 0.17), 34)
+  const room = wide < FULL ? min(SLIT, rest) : work.room > 0.004 ? min(work.room * ROOM, rest) : rest
+  const shadow = max(min(room * mix(0.108, 0.225, work.mass), size.y * 0.17), mix(40, 72, work.mass))
+  const half = 2.2 * shadow
+  const tucked = clamp(1 - room / (2 * half), 0, 1)
+  const roams = still > 0.5 ? 0 : tucked
 
-  // in a low window it hangs higher, clear of the display at the foot
-  return { x: end + room / 2, y: max(size.y * 0.6, min(size.y * 0.72, 330 + shadow)), unit: shadow / RIM }
+  return {
+    x: end + room - max(room / 2, half) - roams * wide * 0.15 * (1 - cos(TAU * fract(time * 0.0127))),
+    tucked,
+    // in a low window it hangs higher, clear of the display at the foot
+    y: max(size.y * 0.6, min(size.y * 0.72, 330 + shadow)) + roams * size.y * 0.15 * sin(TAU * fract(time * 0.0171)),
+    unit: shadow / RIM,
+  }
 }
 
 /** A place on the screen as the disk has it: its angle and distance about the hole. */
 function polar(x: number, y: number) {
-  const at = stage()
+  const at = hung()
   const dx = (x - at.x) / at.unit
   const dy = (y - at.y) / at.unit
   const across = -(cos(ROLL) * dx + sin(ROLL) * dy)
@@ -882,7 +916,7 @@ const STARS = 900
  * Some of the bright ones are far galaxies instead, seen aslant.
  */
 const stars = shapes({ count: 4, instances: STARS, cover: 0.12, draw: 'strip', into: hole, blend: 'add' }, (v, i) => {
-  const at = stage()
+  const at = hung()
   const isLamp = i < LAMPS
   const n = isLamp ? i : i - LAMPS
   const wide = size.x + 160
@@ -1010,7 +1044,7 @@ const outline = table([
  * ring. Only the part of the window that these can reach is drawn.
  */
 const disk = shapes({ count: 2 * COLUMNS, cover: 0.28, draw: 'strip', into: hole }, v => {
-  const at = stage()
+  const at = hung()
   const pose = state.at(vec2(2, 0))
   const rx = floor(v / 2) - (COLUMNS - 1) / 2
   const row = outline.at(rx < 0 ? -rx : rx)
@@ -1020,13 +1054,18 @@ const disk = shapes({ count: 2 * COLUMNS, cover: 0.28, draw: 'strip', into: hole
   const s = sin(pose.x)
   const tint = smoothstep(0.36, 0.5, work.heat)
   const heat = mix(0.35, 1, burn())
+  const x = at.x - at.unit * (c * rx + s * ry)
+  // its brightest places are held back at the text's left, as the night's are, for loose words lie
+  // there, and while it moves to a new place, or its strands would flash by
+  const loose = smoothstep(mix(columnStart(), columnEnd(), 0.75), mix(columnStart(), columnEnd(), 0.35), x)
+  const held = HELD * pose.z * loose + DIMMED * pose.w
 
   return {
     at: vec2(
-      ((at.x - at.unit * (c * rx + s * ry)) / size.x) * 2 - 1,
+      (x / size.x) * 2 - 1,
       ((at.y + at.unit * (c * ry - s * rx)) / size.y) * 2 - 1,
     ),
-    a: vec4(c, s, cos(pose.y), sin(pose.y)),
+    a: vec4(c, s, cos(pose.y), held),
     b: vec4(
       heat * mix(1.25, work.r * (work.r * 1.1 + 0.15), tint),
       heat * mix(0.6, work.g * (work.g * 1.1 + 0.15), tint),
@@ -1036,6 +1075,7 @@ const disk = shapes({ count: 2 * COLUMNS, cover: 0.28, draw: 'strip', into: hole
   }
 }, s => {
   const at = hung()
+  const steep = sqrt(1 - s.a.z * s.a.z)
   const bent = pull.sample(s.uv)
   const x0 = (s.point.x - at.x) / at.unit
   const y0 = (s.point.y - at.y) / at.unit
@@ -1047,7 +1087,7 @@ const disk = shapes({ count: 2 * COLUMNS, cover: 0.28, draw: 'strip', into: hole
   const b = max(sqrt(rx * rx + ry * ry), 0.0001)
   const sx = rx / b
   const sy = ry / b
-  const path = orbits.sample(vec2(columnOf(b), atan(s.a.z, -sy * s.a.w) / PI))
+  const path = orbits.sample(vec2(columnOf(b), atan(s.a.z, -sy * steep) / PI))
   // where on the disk the ray lands, as an angle: half a turn later it is on the far side of it
   const wide = 1 / sqrt(s.a.z * s.a.z * sx * sx + sy * sy)
   const ax = s.a.z * sx * wide
@@ -1063,14 +1103,14 @@ const disk = shapes({ count: 2 * COLUMNS, cover: 0.28, draw: 'strip', into: hole
   let through = 1
 
   if (path.x > 1 / OUTER && path.x < 1 / INNER) {
-    const f = fire(r1, turn, sx * b * s.a.w, s.b.w, lod1)
+    const f = fire(r1, turn, sx * b * steep, s.b.w, lod1)
     sum.r = f.r
     sum.g = f.g
     sum.b = f.b
     through = 1 - f.cover
   }
   if (path.y > 1 / OUTER && path.y < 1 / INNER && through > 0.004) {
-    const f = fire(r2, turn + 0.5, sx * b * s.a.w, s.b.w, lod2)
+    const f = fire(r2, turn + 0.5, sx * b * steep, s.b.w, lod2)
     sum.r += through * 0.9 * f.r
     sum.g += through * 0.9 * f.g
     sum.b += through * 0.9 * f.b
@@ -1084,8 +1124,9 @@ const disk = shapes({ count: 2 * COLUMNS, cover: 0.28, draw: 'strip', into: hole
   sum.r += ring * s.b.x + front * (0.25 + work.r)
   sum.g += ring * s.b.y + front * (0.25 + work.g)
   sum.b += ring * s.b.z + front * (0.25 + work.b)
+  const held = 1 / (1 + max(sum.r, max(sum.g, sum.b)) * s.a.w)
 
-  return vec4(sum.r, sum.g, sum.b, 1 - through)
+  return vec4(sum.r * held, sum.g * held, sum.b * held, 1 - through)
 })
 
 const PAIRS = 24 // of corners along the trail of a star on its way in
@@ -1097,7 +1138,7 @@ const GLOW = 56 // points from the head of a star to where its glow ends
  * these are the trails, ribbons laid along the spiral, and the others the heads.
  */
 const comets = shapes({ count: 2 * PAIRS, instances: 2 * COMETS, cover: 0.13, draw: 'strip', into: hole, blend: 'add' }, (v, i) => {
-  const at = stage()
+  const at = hung()
   const c = state.at(vec2(mod(i, COMETS), 1))
 
   if (c.w <= 0 || c.y <= 0 || (i >= COMETS && v > 3.5)) {
@@ -1174,7 +1215,7 @@ function spiral(from: number, sweep: number, gone: number) {
 
 /** The poles lit: two beams along the disk's axis, with knots running out along them. */
 const beams = shapes({ count: 4, instances: 2, cover: 0.1, draw: 'strip', into: hole, blend: 'add' }, (v, i) => {
-  const at = stage()
+  const at = hung()
 
   if (state.at(vec2(0, 0)).z >= JETS) {
     return { hide: true }

@@ -41,6 +41,7 @@ Bir satırda dörtten çok kart varsa son dördü görünür; satırı açınca 
 - Testlerin hepsi geçince ya da yeni bir boya ulaşınca kutuplardan ışık fışkırır.
 - En az üç adımlık bir iş bitince gökyüzünden bir keşif çıkar. 24 tane var, dört nadirlikte. Albüm: `/gokyuzu` ya da göstergeye tıklamak.
 - Boş gökyüzüne tıklayınca oradan bir yıldız atılır.
+- Yan panel açılınca kara delik panelin arkasında kalmaz: yazışma alanına süzülür ve balonların arasında yavaşça gezinir.
 
 Boşluk 38 karakterden darsa gösterge çizilmez. Bütün sohbetler aynı deliği besler. Kütle ve albüm bu bilgisayarda saklanır; seri her sohbetin kendisine aittir.
 

@@ -72,6 +72,8 @@ const PACE_OPEN = 8_000
 const STILL_TALL = 6
 /** Points across a character cell beside the prompt. */
 const CELL = 7.2
+/** The narrowest gutter the scene is told of, in points. */
+const SLIT = 24
 /** The hole's own display: its width at most, and at least. */
 const DISPLAY = 52
 const SMALLEST = 34
@@ -831,7 +833,23 @@ export const register: Register = on => {
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
     const { maxColumns, floatColumns, floatRows } = e.props
 
-    if (e.surface !== 'desktop' || (await read($, isOff))) {
+    if (e.surface !== 'desktop') {
+      return next(e)
+    }
+    // none at all, as beside an open panel, is still a measure: 0 is for a chat not measured yet
+    const gutter = Math.max(Math.round(maxColumns * CELL), SLIT)
+
+    if (gutter !== live.gutter) {
+      // A drawing writes nothing itself: the hole moves to its place by this gutter right after.
+      // Nor does it read what it writes: two windows on one chat would redraw each other for ever.
+      live.gutter = gutter
+      $.clock.after(1, () => {
+        update($, room, () => gutter).catch(() => {
+          live.gutter = -1 // told again at the next drawing
+        })
+      })
+    }
+    if (await read($, isOff)) {
       return next(e)
     }
     // a chat the app opened draws nowhere at first: it starts looking once it is on screen
@@ -840,16 +858,6 @@ export const register: Register = on => {
         if (live.watch === undefined) {
           watch($).catch(() => undefined)
         }
-      })
-    }
-    const gutter = Math.round(maxColumns * CELL)
-
-    if (gutter !== live.gutter) {
-      // A drawing writes nothing itself: the hole moves to the middle of this gutter right after.
-      // Nor does it read what it writes: two windows on one chat would redraw each other for ever.
-      live.gutter = gutter
-      $.clock.after(1, () => {
-        update($, room, () => gutter).catch(() => undefined)
       })
     }
     const width = Math.min(WIDEST, maxColumns - 3)

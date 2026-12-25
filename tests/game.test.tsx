@@ -285,7 +285,7 @@ test('nothing veils the scene behind the text, but on a phone, which draws no bu
 
     return [(shader?.props.values as { room: number }).room, String(still?.props.source).endsWith('opacity="0.74"/></svg>')]
   }
-  expect(await veilOn('desktop')).toEqual([0, false])
+  expect(await veilOn('desktop')).toEqual([1, false])
   expect(await veilOn('mobile')).toEqual([-1, true])
 })
 
@@ -338,6 +338,20 @@ test('the hole keeps to its gutter, and the display leaves a narrow one', async 
   const narrow = await $.ui.mount(beside(30) as never)
   expect(await narrow.find({ type: 'Client' })).toBeUndefined()
   await narrow.unmount()
+})
+
+test('a panel that takes the whole gutter is told to the scene as none, not as unknown', async ($, on) => {
+  const { clock } = engine(on)
+  await $.session.start(START)
+  expect((await scene($)).room).toBe(1)
+  const wide = await $.ui.mount(beside(76) as never)
+  await clock.advance(10)
+  await wide.unmount()
+  const none = await $.ui.mount(beside(0) as never)
+  await clock.advance(10)
+  const told = ((await scene($)).room ?? 0) * 2400
+  expect(told > 2400 * 0.004 && told <= 24).toBe(true)
+  await none.unmount()
 })
 
 test('two chats feed the same hole, and neither loses a point', async ($, on) => {

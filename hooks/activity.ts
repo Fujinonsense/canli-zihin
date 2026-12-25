@@ -65,7 +65,8 @@ export function sceneOf({ kind, last, beat, isHurt, isCheering }: Mood, { points
     heat: isCheering ? 3 : kind === 'done' ? 2 : kind === null ? 0.35 : kind === 'ask' ? 0.55 : 1,
     mass: wayOf(points).way ** 0.6,
     fever: (timesOf(streak) - 1) / 2,
-    room: Math.min(room / ROOM, 1),
+    // not measured yet: all there is, which the app eases down from. Small values are for a gutter that is gone
+    room: room === 0 ? 1 : Math.min(room / ROOM, 1),
   }
 }
 
