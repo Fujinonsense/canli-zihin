@@ -16,7 +16,7 @@ const CALM = '#5fdca4'
 const KINDS = [
   { name: 'Yazdığı', note: 'Cevaplar ve düşünme', color: '#d9822b', of: (use: Use) => use[1] },
   { name: 'Yeni okuduğu', note: 'Mesajların, dosyalar, komut çıktıları', color: '#8f6ff0', of: (use: Use) => use[0] + use[3] },
-  { name: 'Önbellekten', note: 'Sohbetin her adımda yeniden okunan geçmişi', color: '#1f9ab8', of: (use: Use) => use[2] },
+  { name: 'Önbellekten', note: 'Her adımda yeniden gönderilen talimatlar, araç listesi ve o anki sohbet', color: '#1f9ab8', of: (use: Use) => use[2] },
 ] as const
 
 const shareText = (part: number, whole: number) => {
