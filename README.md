@@ -20,7 +20,7 @@ Komut satırından (shell):
 claude plugin install canli-zihin --marketplace Fujinonsense/canli-zihin
 ```
 
-Yeni açılan sohbetler modu kendiliğinden yükler. Açık olanlara `/reload-plugins` yaz. Hareketli sahne güçlü bir ekran kartı ister; olmayan bilgisayarda aynı gökyüzü sabit durur.
+Yeni açılan sohbetler modu kendiliğinden yükler. Açık olanlara `/reload-plugins` yaz. Hareketli sahne her ekran kartında çalışır; güçlü kartta ekranın tam çözünürlüğünde, zayıf kartta daha düşük çözünürlükte çizilir.
 
 ## Neler yapar
 

@@ -11,8 +11,8 @@
 
 import {
   PI, atan, buffer, clamp, composer, cos, dt, exp, floor, fract, fwidth, int, log, max, min,
-  mix, mod, picture, pointers, pow, shader, sin, size, smoothstep, sqrt, still, time,
-  unsigned, values, vec2, vec4,
+  mix, mod, picture, pointers, pow, px, shader, shapes, sin, size, smoothstep, sqrt, still,
+  table, time, unsigned, values, vec2, vec4,
 } from 'claude-code/shader'
 import type { Buffer } from 'claude-code/shader'
 
@@ -41,8 +41,8 @@ const ROLL = 0.24 // how far the disk leans, its bright side up and away from th
 const ROOM = 2400 // points of gutter that `room` holds as 1
 const JETS = 4.4 // seconds the poles stay lit
 const REST = 0.5 // a press this soon after the last throws no star: many at once would flicker
-const DRIFT = 0.00042 // sky turns a second; a whole one brings the same sky back
-const SPAN = 1.7105 // log(OUTER / INNER): the disk's skin is laid out by the log of the distance
+const DRIFT = 0.00042 // a night a second; after a whole one the same sky is back
+const SPAN = 1.7105 // log(OUTER / INNER): the disk is laid flat by the log of the distance
 
 type Rgb = { r: number; g: number; b: number }
 
@@ -177,20 +177,54 @@ function distanceAt(y: number): number {
   return INNER * exp(y * SPAN)
 }
 
-/** The disk's weave as it is laid, straight: long strands along the orbits. */
-const weave = buffer({ size: [1024, 512], float: 16, filter: 'mipmap', wrap: 'repeat', once: true }, p => {
-  const { x } = p.uv
-  const r = distanceAt(p.uv.y)
-  const broad = cloud(x, log(r) * 0.55 + 0.13, 8, 6, 1)
-  const fine = cloud(x * 2 + broad * 0.05, r * 0.23, 16, 5, 20)
-  const thread = cloud(x + 0.3, r * 0.62, 32, 3, 60)
-  // far out the strands are finer than this texture's rows, and would turn to noise
-  const far = smoothstep(3.5, 9, r)
+/** Noise as `cloud` has it, but with its own count of cells along and up: it tiles both ways. */
+function fibre(x: number, y: number, along: number, up: number, layers: number, salt: number): number {
+  let sum = 0
+  let all = 0
+  let share = 0.5
+  let fine = 1
 
-  return vec4(broad * 0.62 + mix(fine, 0.5, far * 0.6) * 0.3 + mix(thread, 0.5, far) * 0.16, 0, 0, 1)
+  for (let n = 0; n < layers; n++) {
+    const i = floor(x * along * fine)
+    const j = floor(y * up * fine)
+    const i0 = mod(i, along * fine)
+    const j0 = mod(j, up * fine)
+    const i1 = mod(i + 1, along * fine)
+    const j1 = mod(j + 1, up * fine)
+    const s = swell(x * along * fine - i)
+    const low = mix(dice(i0, j0, 65536, salt + n), dice(i1, j0, 65536, salt + n), s)
+    const high = mix(dice(i0, j1, 65536, salt + n), dice(i1, j1, 65536, salt + n), s)
+    sum += share * mix(low, high, swell(y * up * fine - j))
+    all += share
+    share *= 0.55
+    fine *= 2
+  }
+
+  return sum / all
+}
+
+const BOLT = 2.4 // hole radii until the fine strands of the weave come round again, going out
+
+/**
+ * The disk's weave as it is laid, straight: long strands along the orbits. Each orbit then runs
+ * at its own pace when the disk looks it up. First the broad bands of the whole disk, then the
+ * fine strands and the threads, a bolt of them that is laid again and again, four to a turn:
+ * so few texels hold a strand for every point of the screen. The bands hide that it repeats.
+ */
+const weave = buffer({ size: [320, 320], filter: 'mipmap', wrap: 'repeat', once: true }, p => {
+  const { x, y } = p.uv
+
+  return vec4(
+    cloud(x, log(distanceAt(y)) * 0.55 + 0.13, 8, 6, 1),
+    fibre(x, y, 8, 9, 5, 20),
+    fibre(x + 0.3, y, 8, 48, 2, 60),
+    1,
+  )
 })
 
-const WRAP = 1.2 // sky units until the night comes round again, both ways
+const POINT = 0.00039 // sky units to a point of the window, far from the hole
+const TILE = 2048 // points until the night comes round again, both ways
+const WRAP = TILE * POINT // ...and in sky units
 
 /** How much of the galaxy's own light there is `s` off its plane. */
 function plane(s: number, wide: number): number {
@@ -216,87 +250,124 @@ function threads(x: number, y: number, per: number, layers: number, salt: number
   return sum / all
 }
 
+/** The colour of a star by its heat: ember, gold, white, blue. */
+function glowing(k: number): Rgb {
+  const warm = blend(rgb(1, 0.42, 0.2), rgb(1, 0.74, 0.42), smoothstep(0, 0.3, k))
+  const white = blend(warm, rgb(1, 0.95, 0.88), smoothstep(0.25, 0.55, k))
+
+  return blend(white, rgb(0.5, 0.7, 1), smoothstep(0.55, 0.95, k))
+}
+
+/** Four rolls of the dice for a cell of the sky, in one whole number: 10, 7, 7 and 8 bits. */
+function rolled(i: number, j: number, salt: number): int {
+  let h = int(times(int(i + salt), int(1597334677)) ^ times(int(j), int(-482951495)))
+  h = int(h ^ (h >>> 15))
+  h = times(h, int(-2048144777))
+  h = int(h ^ (h >>> 13))
+  h = times(h, int(-1028477379))
+
+  return int(h ^ (h >>> 16))
+}
+
+/**
+ * One sheet of stars, at most one to a cell of the sky and well inside it, so that no texel looks
+ * further than its own. Few are bright and most are faint, as in any true sky. Its light, and hue.
+ */
+function scatter(x: number, y: number, cells: number, salt: number) {
+  const i = floor(x * cells)
+  const j = floor(y * cells)
+  const h = rolled(i, j, salt)
+  const rank = unsigned(int(h & 1023)) / 1023
+  const broad = 0.6 + 0.35 * rank * rank
+  const dx = ((x * cells - i - 0.2 - (0.6 * unsigned(int((h >>> 10) & 127))) / 127) * TILE) / (GRAIN * cells)
+  const dy = ((y * cells - j - 0.2 - (0.6 * unsigned(int((h >>> 17) & 127))) / 127) * TILE) / (GRAIN * cells)
+  const fourth = rank * rank * rank * rank
+
+  return {
+    light: exp(-min((dx * dx + dy * dy) / (2 * broad * broad), 40)) * fourth * (0.05 + 0.95 * fourth * fourth * fourth),
+    hue: unsigned(int(h >>> 24)) / 255,
+  }
+}
+
 /**
  * The Milky Way, laid flat: across runs along its plane, up is off it. Clouds of stars too many
  * to tell apart, glowing gas, and the dust before them that reddens and hides both. Made once.
- * Held as its square root, which eight bits carry without visible steps. The last number is how
- * far the grain below is pushed aside, so that its own repeats never show.
+ * Held as its square root, which eight bits carry without visible steps. The odd seeds are the
+ * ones, of many thousands, that hang its clouds well about the hole and the text.
  */
-const night = buffer({ size: [1024, 1024], filter: 'mipmap', wrap: 'repeat', once: true }, p => {
+const night = buffer({ size: [896, 896], filter: 'mipmap', wrap: 'repeat', once: true }, p => {
   const { x, y } = p.uv
-  const wx = cloud(x, y, 4, 5, 3) - 0.5
-  const wy = cloud(x + 0.37, y + 0.37, 4, 5, 9) - 0.5
-  const s = (y - 0.5) * WRAP + (cloud(x, 0.3, 3, 3, 71) - 0.5) * 0.13
-  const core = plane(s, 0.07 + 0.09 * cloud(x, 0.7, 4, 3, 77))
+  const wx = cloud(x, y, 3, 5, 57344) - 0.5
+  const wy = cloud(x + 0.37, y + 0.37, 3, 5, 57350) - 0.5
+  const s = (y - 0.5) * WRAP + (cloud(x, 0.3, 2, 3, 47498) - 0.5) * 0.13
+  const core = plane(s, 0.07 + 0.09 * cloud(x, 0.7, 3, 3, 39063))
   const halo = plane(s, 0.22)
-  const lump = cloud(x + wx * 0.16, y + wy * 0.16, 9, 7, 15)
+  const lump = cloud(x + wx * 0.24, y + wy * 0.24, 6, 7, 39239)
   const swarm = smoothstep(0.32, 0.72, lump)
   const stars = core * (0.24 + 1.4 * swarm * swarm)
   const fringe = halo * lump
   // dust: the great rift along the plane, and veins of it all through the star clouds
-  const veins = threads(x + wx * 0.16, y * 2 + wy * 0.34, 6, 8, 53)
-  const smoke = cloud(x + wx * 0.24, y * 2 + wy * 0.44, 5, 8, 41)
+  const veins = threads(x + wx * 0.24, y * 2 + wy * 0.5, 4, 8, 41225)
+  const smoke = cloud(x + wx * 0.36, y * 2 + wy * 0.66, 3, 8, 42606)
   const rift = smoothstep(0.44, 0.6, smoke + 0.15 * plane(s - 0.012, 0.026) - 0.04)
   const dust = rift * (0.35 + 1.5 * veins) * (0.25 + 0.75 * halo) * 1.7 + smoothstep(0.5, 0.85, veins) * 1.3 * core
   // gas: rose where it burns of itself, teal where it only throws back the light of stars
-  const wisps = threads(x - wx * 0.3, y - wy * 0.3, 9, 7, 83)
-  const burning = max(cloud(x - wx * 0.4 + 0.2, y - wy * 0.4 + 0.2, 5, 7, 31) - 0.53, 0) * 3.4
-  const pale = max(cloud(x + wx * 0.4 + 0.6, y + wy * 0.4 + 0.6, 3, 7, 97) - 0.47, 0) * 2.6
-  const rose = burning * burning * (0.12 + 2.2 * wisps * wisps * wisps) * (0.12 + halo)
-  const teal = pale * pale * (0.2 + 1.7 * wisps * wisps) * (0.3 + 0.7 * halo)
+  const wisps = threads(x - wx * 0.45, y - wy * 0.45, 6, 7, 55808)
+  const burning = max(cloud(x - wx * 0.6 + 0.2, y - wy * 0.6 + 0.2, 3, 7, 22449) - 0.53, 0) * 3.4
+  const pale = max(cloud(x + wx * 0.6 + 0.6, y + wy * 0.6 + 0.6, 2, 7, 11178) - 0.47, 0) * 2.6
+  const rose = burning * burning * (0.12 + 2.2 * wisps * wisps * wisps) * (0.3 + 0.9 * halo)
+  const teal = pale * pale * (0.2 + 1.7 * wisps * wisps) * (0.55 + 0.55 * halo)
 
   return vec4(
     sqrt((stars * 0.36 + fringe * 0.02 + rose * 1.2 + teal * 0.02) * exp(-1.1 * dust) + 0.0016),
     sqrt((stars * 0.272 + fringe * 0.026 + rose * 0.15 + teal * 0.3) * exp(-1.65 * dust) + 0.0021),
     sqrt((stars * 0.2 + fringe * 0.055 + rose * 0.42 + teal * 0.66) * exp(-2.1 * dust) + 0.0068),
-    wx + 0.5,
-  )
-})
-
-const GRAIN = 4 // how many times the grain goes round the sky: together they are as fine as 4096 points across
-
-/** The fine grain of the gas: bright threads, billows, and dark veins. Laid over the night, it
- * holds a detail for every point of the screen, which the night alone is too coarse for. */
-const grain = buffer({ size: [1024, 1024], filter: 'mipmap', wrap: 'repeat', once: true }, p => {
-  const { x, y } = p.uv
-  const wx = cloud(x, y, 5, 4, 131) - 0.5
-  const wy = cloud(x + 0.41, y + 0.41, 5, 4, 137) - 0.5
-
-  return vec4(
-    smoothstep(0.2, 0.85, threads(x + wx * 0.24, y + wy * 0.24, 9, 7, 149)),
-    smoothstep(0.25, 0.75, cloud(x - wx * 0.3, y - wy * 0.3, 14, 6, 163)),
-    smoothstep(0.35, 0.9, threads(x + wy * 0.34, y + wx * 0.34, 7, 7, 173)),
     1,
   )
 })
 
-/** The gas at a place in the sky, `spread` sky units to a pixel. */
-function gasAt(along: number, over: number, spread: number): Rgb {
-  const texels = (spread * 1024) / WRAP
-  const haze = night.sample(vec2(along, over), log(max(texels, 1)) * 1.442695)
-  const aside = (haze.w - 0.5) * 0.25
-  const fine = grain.sample(vec2(along * GRAIN + aside, over * GRAIN - aside), log(max(texels * GRAIN, 1)) * 1.442695)
-  // what is thin lets more light through, and dust takes the blue first
-  const thick = (fine.x - 0.39) * 1.1 + (fine.y - 0.54) * 0.75 - (fine.z - 0.22) * 0.75
+const GRAIN = 2 // how many times the grain goes round the sky: a texel of it to a point
 
-  const light = exp(thick)
+/**
+ * What the night alone is too coarse for: something for every point of the screen. First the
+ * stars too faint to be drawn one by one, a fine dust of them and then a sparser sheet, both as
+ * square roots, and their hue; last, how thin the gas is, in bright threads, billows and veins.
+ */
+const grain = buffer({ size: [1024, 1024], filter: 'mipmap', wrap: 'repeat', once: true }, p => {
+  const { x, y } = p.uv
+  const wx = cloud(x, y, 7, 4, 131) - 0.5
+  const wy = cloud(x + 0.41, y + 0.41, 7, 4, 137) - 0.5
+  const bright = smoothstep(0.2, 0.85, threads(x + wx * 0.18, y + wy * 0.18, 12, 7, 149))
+  const billow = smoothstep(0.25, 0.75, cloud(x - wx * 0.22, y - wy * 0.22, 19, 6, 163))
+  const dark = smoothstep(0.35, 0.9, threads(x + wy * 0.25, y + wx * 0.25, 9, 7, 173))
+  const dust = scatter(x, y, 140, 733)
+  const sheet = scatter(x, y, 67, 11)
 
-  return rgb(
-    haze.x * haze.x * haze.x * light,
-    haze.y * haze.y * haze.y * light * (1 + thick * 0.12),
-    haze.z * haze.z * haze.z * light * (1 + thick * 0.25),
+  return vec4(
+    sqrt(dust.light),
+    sqrt(sheet.light),
+    dust.light > sheet.light ? dust.hue : sheet.hue,
+    // what is thin lets more light through
+    ((bright - 0.39) * 1.1 + (billow - 0.54) * 0.75 - (dark - 0.22) * 0.75) * 0.4 + 0.5,
   )
-}
+})
 
 // ---------------------------------------------------------------------------------------
 // what moves: one small buffer, stepped with the clock
 // ---------------------------------------------------------------------------------------
 
+const LANE_X = 0.85 // which way the Milky Way runs, as the sky has it: down to the right, across the disk
+const LANE_Y = 0.527
+const PACE = 12 // nights the sky goes round in one whole drift
+const HERE = 0.456 // how far across the Milky Way the hole hangs
+const START = 0.295 // ...and how far along it, at first
+
 // Bottom row: 0 the disk's flow, then the ages of the last wave, the last jets and the last star
 // thrown in; 1 the next star's slot, then `beat` and `heat` as they were, `heat` plus 1 so that 0
-// means a fresh start. Top row: a star a texel, as its angle, its age (0 for none), its colour
-// and, until it lands, how far out it set off. Where a pixel looks must not hang on a texture,
-// or every look after it is slow: the pointers are not kept here.
+// means a fresh start; 2 how the disk is held; 3 where the hole hangs, and how far from it the last
+// wave has come; 4 which way the Milky Way runs on the screen, in nights a point, how far it has
+// drifted, and how brightly that wave shines. Top row: a star a texel, as its angle, its age (0 for
+// none), its colour and, until it lands, how far out it set off.
 const state: Buffer = buffer({ size: [COMETS, 2], float: 32, filter: 'nearest' }, p => {
   const tick = min(dt, 0.05)
   const flow = still > 0.5 ? 0 : tick
@@ -345,8 +416,23 @@ const state: Buffer = buffer({ size: [COMETS, 2], float: 32, filter: 'nearest' }
   if (column < 1.5) {
     return vec4(mod(kept.x + (hasBeat ? 1 : 0) + (hasPress ? 1 : 0), COMETS), work.beat, work.heat + 1, 0)
   }
+  const pose = posed()
 
-  return vec4(0)
+  if (column < 2.5) {
+    return vec4(pose.roll, pose.tilt, 0, 0)
+  }
+  if (column < 3.5) {
+    const at = stage()
+
+    return vec4(at.x, at.y, at.unit, ages.y * 900 + 40)
+  }
+
+  return vec4(
+    -(cos(pose.roll) * LANE_X + sin(pose.roll) * LANE_Y) / TILE,
+    (cos(pose.roll) * LANE_Y - sin(pose.roll) * LANE_X) / TILE,
+    fract(drifted() * PACE + START),
+    (still > 0.5 ? 0 : 0.2) * smoothstep(2.4, 0, ages.y),
+  )
 })
 
 /** How hot the fire burns, 0 to 1. */
@@ -383,104 +469,6 @@ function onward(angle: number, age: number, hue: number, from: number, flow: num
 }
 
 // ---------------------------------------------------------------------------------------
-// the sky
-// ---------------------------------------------------------------------------------------
-
-const POINT = 0.00039 // sky units to a point of the window, far from the hole
-const LANE_X = 0.85 // which way the Milky Way runs, as the sky has it: down to the right, across the disk
-const LANE_Y = 0.527
-
-/** The colour of a star by its heat: ember, gold, white, blue. */
-function glowing(k: number): Rgb {
-  const warm = blend(rgb(1, 0.42, 0.2), rgb(1, 0.74, 0.42), smoothstep(0, 0.3, k))
-  const white = blend(warm, rgb(1, 0.95, 0.88), smoothstep(0.25, 0.55, k))
-
-  return blend(white, rgb(0.5, 0.7, 1), smoothstep(0.55, 0.95, k))
-}
-
-/** Four rolls of the dice for a cell of the sky, in one whole number: 10, 7, 7 and 8 bits. */
-function rolled(i: number, j: number, salt: number): int {
-  let h = int(times(int(i + salt), int(1597334677)) ^ times(int(j), int(-482951495)))
-  h = int(h ^ (h >>> 15))
-  h = times(h, int(-2048144777))
-  h = int(h ^ (h >>> 13))
-  h = times(h, int(-1028477379))
-
-  return int(h ^ (h >>> 16))
-}
-
-/**
- * One sheet of stars, at most one to a cell of the sky and well inside it, so that no pixel looks
- * further than its own. Few are bright and most are faint, as in any true sky. `pixel` is how
- * much sky a pixel holds: a star never shrinks under that, and pales instead, which keeps the
- * drift calm.
- */
-function scatter(along: number, over: number, cells: number, salt: number, pixel: number, gain: number, onto: Rgb) {
-  const gx = along * cells
-  const gy = over * cells
-  const i = floor(gx)
-  const j = floor(gy)
-  const h = rolled(i, j, salt)
-  const rank = unsigned(int(h & 1023)) / 1023
-  const broad = max((0.6 + 0.35 * rank * rank) * POINT, 0.62 * pixel)
-  const dx = ((gx - i - 0.2 - (0.6 * unsigned(int((h >>> 10) & 127))) / 127) * WRAP) / cells
-  const dy = ((gy - j - 0.2 - (0.6 * unsigned(int((h >>> 17) & 127))) / 127) * WRAP) / cells
-  const paled = min((0.7 * POINT) / broad, 1)
-  const fourth = rank * rank * rank * rank
-  const k = exp(-min((dx * dx + dy * dy) / (2 * broad * broad), 40)) * paled * paled * gain *
-    fourth * (0.05 + 0.95 * fourth * fourth * fourth)
-  const colour = glowing(unsigned(int(h >>> 24)) / 255)
-  onto.r += k * colour.r
-  onto.g += k * colour.g
-  onto.b += k * colour.b
-}
-
-/**
- * The few bright ones: a hard core, a halo in the star's own colour, and the four rays a
- * telescope gives it. Some cells hold a far galaxy instead, seen aslant.
- */
-function beacons(along: number, over: number, pixel: number, onto: Rgb) {
-  const cells = 15
-  const gx = along * cells
-  const gy = over * cells
-  const i = floor(gx)
-  const j = floor(gy)
-  const h = rolled(i, j, 977)
-  const luck = unsigned(int(h & 1023)) / 1023
-
-  if (luck < 0.62) {
-    const colour = glowing(unsigned(int(h >>> 24)) / 255)
-    const x = ((gx - i - 0.3 - (0.4 * unsigned(int((h >>> 10) & 127))) / 127) * WRAP) / (cells * POINT)
-    const y = ((gy - j - 0.3 - (0.4 * unsigned(int((h >>> 17) & 127))) / 127) * WRAP) / (cells * POINT)
-    let k = 0
-
-    if (luck < 0.1) {
-      const turn = luck * 63
-      const long = cos(turn) * x + sin(turn) * y
-      const thin = (cos(turn) * y - sin(turn) * x) * (2 + 14 * luck)
-      const far = long * long + thin * thin
-      k = 0.32 * exp(-min(sqrt(far) / 3.6, 40)) + 1.1 * exp(-min(far / 2.4, 40))
-    } else {
-      const rank = (luck - 0.1) / 0.52
-      const power = 0.3 + 2.6 * rank * rank * rank
-      const beat = still > 0.5 ? 1 : 1 + 0.14 * sin(TAU * fract(time * 0.17 + luck * 9))
-      const broad = max(0.95 + 0.45 * rank, (0.62 * pixel) / POINT)
-      const paled = 0.95 / broad
-      const near = (x * x + y * y) / (broad * broad)
-      const ax = (x < 0 ? -x : x) / broad
-      const ay = (y < 0 ? -y : y) / broad
-      const reach = 2 + 9 * rank * rank
-      const rays = exp(-min(ax / reach + ay * ay * 1.2, 40)) + exp(-min(ay / reach + ax * ax * 1.2, 40))
-      const halo = 1 / (1 + near / 14)
-      k = power * paled * paled * beat * (2.6 * exp(-min(near / 2, 40)) + 0.26 * halo * halo + 0.5 * rank * rays)
-    }
-    onto.r += k * colour.r
-    onto.g += k * colour.g
-    onto.b += k * colour.b
-  }
-}
-
-// ---------------------------------------------------------------------------------------
 // the disk
 // ---------------------------------------------------------------------------------------
 
@@ -506,27 +494,68 @@ function dyed(x: number, k: Rgb): Rgb {
   return blend(blend(full, bright, smoothstep(0.6, 0.9, x)), heart, smoothstep(0.95, 1.6, x))
 }
 
-/** The weave `worn` seconds after it was laid: what orbits nearer runs ahead. */
-function sheared(x: number, y: number, r: number, worn: number): number {
-  return weave.sample(vec2(x + (1.9 * pow(r, -1.5) * worn) / TAU, y), 0).x
+const BRIGHT = 1.7 // the heat past which the fire's colour no longer changes
+
+/**
+ * What the disk's pixels would all work out again: below, the colour of the fire by its heat, up
+ * to BRIGHT; above, by the log of the distance, where the disk is, how hot it is there and how
+ * bright, and the wave that a finished turn sends out through it.
+ */
+const fuel = buffer({ size: [256, 2], float: 16 }, p => {
+  const burning = burn()
+
+  if (p.cell.y < 0.5) {
+    const x = p.uv.x * BRIGHT
+    const c = blend(ember(x), dyed(x, rgb(work.r, work.g, work.b)), smoothstep(0.36, 0.5, work.heat) * 0.9)
+
+    return vec4(c.r, c.g, c.b, 1)
+  }
+  const r = distanceAt(p.uv.x)
+  const since = state.at(vec2(0, 0)).y
+  const edge = smoothstep(INNER, INNER + 0.5, r) * smoothstep(OUTER, OUTER * 0.42, r)
+  const crest = (r - INNER - since * 8) / 0.9
+
+  return vec4(
+    edge,
+    pow(INNER / r, 0.72) * mix(0.84, 1.04, burning),
+    mix(0.5, 0.86, burning) * (1 + 0.3 * work.fever) * edge * pow(INNER / r, 0.35) * 1.25,
+    exp(-min(crest * crest, 40)) * edge * max(1 - since / 1.7, 0) * 1.6,
+  )
+})
+
+/** The weave as it is laid: the broad bands, and the strands in them, bent a little by the bands. */
+function laid(turn: number, r: number, up: number, lod: number): number {
+  const broad = weave.sample(vec2(turn, up), max(lod - 1.5, 0)).x
+  const fine = weave.sample(vec2(turn * 4 + broad * 0.1, r / BOLT), lod)
+
+  return broad * 0.62 + fine.y * 0.3 + fine.z * 0.16
 }
 
 /**
- * The disk as it is now, laid flat: the light of the comets on it and, last, the weave. Every
- * image of the disk is a look at this one skin.
+ * How far the weave stands out at a place on the disk. What orbits nearer runs ahead, so two lays
+ * of it, each worn by that shear for TURNOVER seconds, take turns: one is at its best while the
+ * other is laid anew. `early` is how far along the first of them is.
  */
-const skin = buffer({ size: [1024, 512], float: 16, filter: 'mipmap', wrap: 'repeat' }, p => {
-  const angle = p.uv.x * TAU
-  const r = distanceAt(p.uv.y)
-  const early = state.at(vec2(0, 0)).x
-  const late = fract(early + 0.5)
+function woven(turn: number, r: number, up: number, early: number, lod: number): number {
   const share = 1 - 2 * (early > 0.5 ? early - 0.5 : 0.5 - early)
   const rest = 1 - share
-  const mixed = sheared(p.uv.x, p.uv.y, r, (early - 0.5) * TURNOVER) * share +
-    sheared(p.uv.x + 0.334, p.uv.y, r, (late - 0.5) * TURNOVER) * rest
-  const thread = (mixed - 0.54) / sqrt(share * share + rest * rest)
-  const strand = smoothstep(0.02, 0.24, thread)
+  const pace = (1.9 * TURNOVER) / (TAU * r * sqrt(r))
+  const mixed = laid(turn + pace * (early - 0.5), r, up, lod) * share +
+    laid(turn + 0.334 + pace * (fract(early + 0.5) - 0.5), r, up, lod) * rest
+
+  return (mixed - 0.54) / sqrt(share * share + rest * rest)
+}
+
+/**
+ * The light of the fallen stars on the disk laid flat, and last how much of it is their heads:
+ * those outshine the weave, and the tails run along its strands.
+ */
+const wake = buffer({ size: [256, 128], float: 16, wrap: 'repeat' }, p => {
+  const angle = p.uv.x * TAU
+  const r = distanceAt(p.uv.y)
   const light = rgb(0, 0, 0)
+  let heads = 0
+  let all = 0.0001
 
   for (let i = 0; i < COMETS; i++) {
     const c = state.at(vec2(i, 1))
@@ -538,49 +567,50 @@ const skin = buffer({ size: [1024, 512], float: 16, filter: 'mipmap', wrap: 'rep
       const path = radiusOf(down) + behind * 0.3
       const off = (r - path) / ((0.045 + 0.026 * path) * mix(1, 0.45, clamp(behind / 3.5, 0, 1)))
       const ahead = (min(behind, 0) * path) / 0.34
-      const shape = exp(-min(off * off + ahead * ahead, 40)) *
-        (exp(-tail * 0.95) * (0.35 + 0.9 * strand) + 1.7 * exp(-min(tail * tail * path * path * 3, 40)))
-      const k = shape * smoothstep(FLY - 0.3, FLY + 0.5, c.y) * clamp((LIFE - c.y) / 0.8, 0, 1) * 1.25
-      light.r += k * ((mod(c.z, 256) / 255) * 1.3 + 0.1)
-      light.g += k * ((mod(floor(c.z / 256), 256) / 255) * 1.3 + 0.1)
-      light.b += k * ((floor(c.z / 65536) / 255) * 1.3 + 0.1)
+      const k = exp(-min(off * off + ahead * ahead, 40)) * smoothstep(FLY - 0.3, FLY + 0.5, c.y) *
+        clamp((LIFE - c.y) / 0.8, 0, 1) * 1.25
+      const long = k * exp(-tail * 0.95)
+      const head = k * 1.7 * exp(-min(tail * tail * path * path * 3, 40))
+      light.r += (long + head) * ((mod(c.z, 256) / 255) * 1.3 + 0.1)
+      light.g += (long + head) * ((mod(floor(c.z / 256), 256) / 255) * 1.3 + 0.1)
+      light.b += (long + head) * ((floor(c.z / 65536) / 255) * 1.3 + 0.1)
+      heads += head
+      all += long + head
     }
   }
 
-  return vec4(light.r, light.g, light.b, thread)
+  return vec4(light.r, light.g, light.b, heads / all)
 })
 
-type Mood = { since: number; heat: number; tint: number; hue: Rgb }
-
 /**
- * The disk's light at distance `r` and `angle`, as the eye gets it: what comes at us is
+ * The disk's light at distance `r` and `turn` round it, as the eye gets it: what comes at us is
  * bluer and brighter, what climbs out from near the hole is redder and dimmer.
  */
-function fire(r: number, angle: number, toward: number, blur: number, mood: Mood) {
-  const worn = skin.sample(vec2(angle / TAU, log(r / INNER) / SPAN), blur)
-  const body = smoothstep(-0.17, 0.2, worn.w)
-  const strand = smoothstep(0.02, 0.24, worn.w)
-  const edge = smoothstep(INNER, INNER + 0.5, r) * smoothstep(OUTER, OUTER * 0.42, r)
+function fire(r: number, turn: number, toward: number, early: number, lod: number) {
+  const up = log(r / INNER) / SPAN
+  const thread = woven(turn, r, up, early, lod)
+  const body = smoothstep(-0.17, 0.2, thread)
+  const strand = smoothstep(0.02, 0.24, thread)
+  const there = fuel.sample(vec2(up, 0.75))
+  const lit = wake.sample(vec2(turn, up))
+  const shade = mix(0.35 + 0.9 * strand, 1, lit.w)
   const shift = sqrt(max(1 - 1.5 / r, 0.05)) / max(1 + sqrt(0.5 / (r * r * r)) * toward, 0.05)
-  const heat = pow(INNER / r, 0.72) * mix(0.84, 1.04, mood.heat)
-  const x = heat * mix(1, shift, 0.85) * 1.22 + strand * 0.14 - 0.06
-  const colour = blend(ember(x), dyed(x, mood.hue), mood.tint * 0.9)
-  const glow = (0.12 + 1.05 * body + 0.9 * strand * strand) * pow(shift, 1.7) *
-    mix(0.5, 0.86, mood.heat) * (1 + 0.3 * work.fever) * edge * pow(INNER / r, 0.35) * 1.25
-  const held = glow / (1 + 0.42 * glow * max(colour.r, max(colour.g, colour.b)))
-  const boost = edge * pow(shift, 1.3) * 2.1
+  const heat = there.y * mix(1, shift, 0.85) * 1.22 + strand * 0.14 - 0.06
+  const colour = fuel.sample(vec2(heat / BRIGHT, 0.25))
+  const strong = pow(shift, 1.3)
+  const glow = ((0.12 + 1.05 * body + 0.9 * strand * strand) * shift * shift * shift * there.z) / strong
+  const held = glow / (1 + 0.42 * glow * max(colour.x, max(colour.y, colour.z)))
+  const boost = there.x * strong * 2.1 * shade
   const cover = max(
-    clamp(edge * (0.45 + 0.6 * body), 0, 0.985),
-    min(max(worn.x, max(worn.y, worn.z)) * 0.4, 0.98),
+    clamp(there.x * (0.45 + 0.6 * body), 0, 0.985),
+    min(max(lit.x, max(lit.y, lit.z)) * shade * 0.4, 0.98),
   )
-  // a turn that ends sends one mint wave out through the fire
-  const crest = (r - INNER - mood.since * 8) / 0.9
-  const wave = exp(-min(crest * crest, 40)) * edge * max(1 - mood.since / 1.7, 0) * 1.6 * (0.4 + body)
+  const wave = there.w * (0.4 + body)
 
   return {
-    r: colour.r * held + worn.x * boost + wave * 0.55,
-    g: colour.g * held + worn.y * boost + wave,
-    b: colour.b * held + worn.z * boost + wave * 0.8,
+    r: colour.x * held + lit.x * boost + wave * 0.55,
+    g: colour.y * held + lit.y * boost + wave,
+    b: colour.z * held + lit.z * boost + wave * 0.8,
     cover,
   }
 }
@@ -626,71 +656,9 @@ function polar(x: number, y: number) {
   return { angle: atan(up, across), far: sqrt(across * across + up * up) }
 }
 
-/**
- * The stars on their way in. Each follows a spiral from where it set off to the disk's near
- * end, faster and faster, and the hole's tide draws it out into threads as it comes.
- */
-function flights(across: number, up: number, point: number, onto: Rgb) {
-  const far = sqrt(across * across + up * up)
-  const angle = atan(up, across)
-
-  for (let i = 0; i < COMETS; i++) {
-    const c = state.at(vec2(i, 1))
-
-    if (c.w > 0 && c.y > 0) {
-      const s = c.y / FLY
-      const turn = mod(-c.x, TAU)
-      const sweep = turn < 0.6 ? turn + TAU : turn
-      const gone = pow(s, 1.8)
-      const behind = mod(c.x + sweep * gone - angle + 0.5, TAU) - 0.5
-      const trail = gone - behind / sweep
-      const f = clamp(trail, 0.0001, 1)
-      const path = mix(c.w, ARRIVE, pow(f, 0.6))
-      const slope = ((ARRIVE - c.w) * 0.6 * pow(f, -0.4)) / sweep
-      const pace = sqrt(path * path + slope * slope)
-      const off = (((far - path) * path) / pace) / point
-      const along = (behind * pace) / point
-      const isBehind = smoothstep(0, 0.3 * gone + 0.002, trail) * smoothstep(-3, 3, along)
-      const torn = smoothstep(0.3, 1, s)
-      const tail = max(along, 0) / mix(45, 330, s)
-      const wide = mix(5, 9, torn) * (1 + tail * 1.5 * torn)
-      const threads = mix(1, 0.35 + 1.1 * pow(0.5 + 0.5 * cos((off / wide) * 5.2 + tail * 3), 2), torn)
-      const out = mix(c.w, ARRIVE, pow(max(gone, 0.0001), 0.6))
-      const dx = (across - cos(c.x + sweep * gone) * out) / point
-      const dy = (up - sin(c.x + sweep * gone) * out) / point
-      const near = dx * dx + dy * dy
-      const core = exp(-min(near / 22, 40)) * 5
-      const glow = 1.6 / ((1 + near / 240) * (1 + near / 240))
-      const stream = isBehind * exp(-min(tail, 40)) * exp(-min((off * off) / (wide * wide), 40)) * threads * 1.7
-      const k = smoothstep(0, 0.1, s) * smoothstep(1, 0.84, s)
-      const r = mod(c.z, 256) / 255
-      const g = mod(floor(c.z / 256), 256) / 255
-      const b = floor(c.z / 65536) / 255
-      onto.r += k * ((stream + glow) * (r * 1.3 + 0.12) + core)
-      onto.g += k * ((stream + glow) * (g * 1.3 + 0.12) + core)
-      onto.b += k * ((stream + glow) * (b * 1.3 + 0.12) + core)
-    }
-  }
-}
-
-/** The poles lit: two beams along the disk's axis, with knots running out along them. */
-function beams(across: number, up: number, since: number, hue: Rgb, onto: Rgb) {
-  if (since < JETS) {
-    const high = up < 0 ? -up : up
-    const power = smoothstep(0, 0.4, since) * smoothstep(JETS, JETS * 0.5, since)
-    const reach = since * 40
-    const sway = sin(high * 0.3 - since * 3) * 0.007 * high
-    const wide = 0.24 + 0.05 * high
-    const q = (across - sway) / wide
-    const heart = (across - sway) / (wide * 0.3)
-    const knots = 0.72 + 0.28 * sin(high * 1.05 - since * 11)
-    const k = power * smoothstep(1.5, 3.4, high) * smoothstep(reach + 3, reach - 3, high) * exp(-high / 11) * knots
-    const body = exp(-min(q * q, 40)) * 1.1 * k
-    const line = exp(-min(heart * heart, 40)) * 3.4 * k
-    onto.r += body * (0.2 + hue.r) + line * 0.85
-    onto.g += body * (0.32 + hue.g) + line * 0.95
-    onto.b += body * (0.75 + hue.b) + line * 1.1
-  }
+/** How far the night has drifted, in all of them. */
+function drifted(): number {
+  return still > 0.5 ? 0 : fract(time * DRIFT)
 }
 
 /** How far the disk leans now. It rocks a little. */
@@ -698,37 +666,65 @@ function rocked(): number {
   return still > 0.5 ? ROLL : ROLL + 0.012 * sin(TAU * fract(time * 0.01114))
 }
 
-/** The ray through a place beside the hole, once the pointer has had its say. */
-type Aim = { x: number; y: number; roll: number; nod: number }
-
-/** The pointer is a small weight of its own, and a press a swell: both bend, neither lights. */
-function pulled(px: number, py: number): Aim {
-  const at = stage()
-  const moves = still > 0.5 ? 0 : 1
-  const x0 = (px - at.x) / at.unit
-  const y0 = (py - at.y) / at.unit
-  let x = x0
-  let y = y0
+/** How the disk is held: how far it leans on the screen, and how far it is tipped away from us. */
+function posed() {
   let lean = 0
   let nod = 0
+
+  for (const q of pointers) {
+    if (q.down < 0.5) {
+      const here = still > 0.5 ? 0 : smoothstep(0, 0.7, q.age) * smoothstep(0.6, 0, q.gone)
+      lean += here * (q.where.x - 0.5)
+      nod += here * (q.where.y - 0.5)
+    }
+  }
+
+  return {
+    roll: rocked() + clamp(lean, -0.5, 0.5) * 0.05,
+    tilt: 1.395 - clamp(nod, -0.5, 0.5) * 0.16 + (still > 0.5 ? 0 : 0.02 * sin(TAU * fract(time * 0.01751))),
+  }
+}
+
+/**
+ * The stage as `state` keeps it, for all that is worked out for a pixel: where the hole hangs, how
+ * many points its radius is, and how far off it the wave of a finished turn has come. Said within
+ * its bounds: a look at the night costs a third when it is known that its place moves smoothly
+ * across the screen.
+ */
+function hung() {
+  const c = state.at(vec2(3, 0))
+
+  return { x: clamp(c.x, 0, 8000), y: clamp(c.y, 0, 8000), unit: clamp(c.z, 10, 160), wave: c.w }
+}
+
+/**
+ * How far, in hole radii, a point's ray is pushed aside before the hole has it. A pointer is a
+ * small weight of its own, a press a swell, and a finished turn sends a wave across the window:
+ * all of them bend, none of them lights. Nothing here is sharp, so few points are plenty.
+ */
+const pull = buffer({ scale: 0.2, float: 16 }, p => {
+  const at = hung()
+  const moves = still > 0.5 ? 0 : 1
+  const x0 = (p.point.x - at.x) / at.unit
+  const y0 = (p.point.y - at.y) / at.unit
+  let x = 0
+  let y = 0
   let pushX = 0
   let pushY = 0
 
   for (const q of pointers) {
+    const offX = p.point.x - q.at.x
+    const offY = p.point.y - q.at.y
+    const apart = offX * offX + offY * offY
+
     if (q.down < 0.5) {
-      const here = moves * smoothstep(0, 0.7, q.age) * smoothstep(0.6, 0, q.gone)
-      const mx = x0 - (q.at.x - at.x) / at.unit
-      const my = y0 - (q.at.y - at.y) / at.unit
-      const apart = mx * mx + my * my
-      const weight = ((0.085 * here) / (apart + 0.1)) * exp(-min(apart * 0.35, 40))
-      x -= mx * weight
-      y -= my * weight
-      lean += here * (q.where.x - 0.5)
-      nod += here * (q.where.y - 0.5)
+      const near = apart / (at.unit * at.unit)
+      const weight = (0.085 * moves * smoothstep(0, 0.7, q.age) * smoothstep(0.6, 0, q.gone) *
+        exp(-min(near * 0.35, 40))) / ((near + 0.1) * at.unit)
+      x += offX * weight
+      y += offY * weight
     } else {
-      const offX = px - q.at.x
-      const offY = py - q.at.y
-      const far = sqrt(offX * offX + offY * offY) + 1
+      const far = sqrt(apart) + 1
       const crest = (far - q.age * 760) / 130
       const swellBy = (0.16 * moves * exp(-min(crest * crest, 40)) * smoothstep(0, 0.12, q.age) *
         exp(-min(q.age * 1.7, 40)) * smoothstep(1, 0.6, q.age)) / far
@@ -738,38 +734,32 @@ function pulled(px: number, py: number): Aim {
       pushY = mix(pushY, offY * swellBy, takes)
     }
   }
+  const since = state.at(vec2(0, 0)).y
+  const away = sqrt(x0 * x0 + y0 * y0) * at.unit
+  const ripple = away - at.wave
+  const swept = (26 * moves * exp(-min((ripple * ripple) / 4900, 40)) * smoothstep(2.6, 0.2, since)) / (away + 1)
 
-  return { x: x + pushX, y: y + pushY, roll: rocked() + clamp(lean, -0.5, 0.5) * 0.05, nod: clamp(nod, -0.5, 0.5) }
+  return vec4(x - pushX + x0 * swept, y - pushY + y0 * swept, 0, 1)
+})
+
+const BEND = 5.484 // how much more than its true turn a ray is bent, so that the sky shows it
+
+/** The place in the sky, in hole radii from straight behind the hole, that a ray `b` off it sees. */
+function seenAt(b: number): number {
+  return b - turnOf(max(b, RIM)) * BEND
 }
 
-/** How far a point is from the front of the wave that a finished turn sends across the window. */
-function rippleAt(x: number, y: number, since: number): number {
-  const at = stage()
+/** ...and the ray that sees a place there: the inverse, by three steps of Newton's. */
+function aimedAt(place: number): number {
+  let b = 0.5 * place + sqrt(0.25 * place * place + 2 * BEND)
 
-  return sqrt(x * x + y * y) * at.unit - since * 900 - 40
-}
+  for (let i = 0; i < 3; i++) {
+    const miss = seenAt(b) - place
+    const slope = (seenAt(b + 0.02) - seenAt(b)) / 0.02
+    b = max(b - miss / max(slope, 1), RIM + 0.02)
+  }
 
-/**
- * Where a ray comes from in the end: how far off the hole it aims, `b`, on which side of it,
- * and its place in the sky. The wave of a finished turn bends it first.
- */
-function sight(aim: Aim, ripple: number, since: number) {
-  const at = stage()
-  const away = sqrt(aim.x * aim.x + aim.y * aim.y) + 0.001
-  const swept = ((still > 0.5 ? 0 : 1) * exp(-min((ripple * ripple) / 4900, 40)) * smoothstep(2.6, 0.2, since) * 26) / (at.unit * away)
-  const x = aim.x * (1 - swept)
-  const y = aim.y * (1 - swept)
-  // mirrored, so that the side that comes at us, the bright one, is the one away from the text
-  const rx = -(cos(aim.roll) * x + sin(aim.roll) * y)
-  const ry = cos(aim.roll) * y - sin(aim.roll) * x
-  const wide = max(sqrt(rx * rx + ry * ry), 0.0001)
-  const b = min(wide, 40)
-  const sx = rx / wide
-  const sy = ry / wide
-  // the sky keeps its own scale however big the hole is
-  const out = ((wide * 0.062 - turnOf(max(b, RIM)) * 0.34) * at.unit) / 159
-
-  return { b, sx, sy, qx: sx * out, qy: sy * out }
+  return b
 }
 
 /**
@@ -783,122 +773,444 @@ function openness(x: number, y: number): number {
   return max(right * mix(0.42, 1, smoothstep(170, 430, y)), left * 0.55)
 }
 
-/** A place in the sky along the Milky Way and across it, and how far the night has drifted. */
-function skyward(qx: number, qy: number) {
-  return {
-    t: (qx * LANE_X + qy * LANE_Y) / WRAP,
-    over: fract((qy * LANE_X - qx * LANE_Y) / WRAP + 0.47),
-    // the nearer a thing, the faster it goes by; all of them come round together
-    drift: still > 0.5 ? 0 : fract(time * DRIFT),
-  }
-}
+/**
+ * The hole's hold on the sky, as smooth as the above: how far a point is moved along the Milky Way
+ * and across it, in nights; then how far off the hole its ray aims, and how open the window is.
+ */
+const lens = buffer({ scale: 0.2, float: 16 }, p => {
+  const at = hung()
+  const bent = pull.at(p.cell)
+  const way = heading()
+  const x0 = (p.point.x - at.x) / at.unit
+  const y0 = (p.point.y - at.y) / at.unit
+  const x = x0 - bent.x
+  const y = y0 - bent.y
+  const b = max(sqrt(x * x + y * y), 0.01)
+  const k = seenAt(b) / b
+  const dx = (x * k - x0) * at.unit
+  const dy = (y * k - y0) * at.unit
 
-/** What flies in and what shoots out. All of it glows, so few points are plenty. */
-const lights = buffer({ scale: 0.4, float: 16 }, p => {
-  const at = stage()
-  const roll = rocked()
-  const x = (p.point.x - at.x) / at.unit
-  const y = (p.point.y - at.y) / at.unit
-  const across = -(cos(roll) * x + sin(roll) * y)
-  const up = cos(roll) * y - sin(roll) * x
-  const beam = rgb(0, 0, 0)
-  const sum = rgb(0, 0, 0)
-  beams(across, up, state.at(vec2(0, 0)).z, rgb(work.r, work.g, work.b), beam)
-  flights(across, up, 1 / at.unit, sum)
-  // the display stands at the foot of the gutter: the lower beam ends above it
-  const clear = smoothstep(310, 500, p.point.y)
-
-  return vec4(sum.r + beam.r * clear, sum.g + beam.g * clear, sum.b + beam.b * clear, 1)
+  return vec4(
+    clamp(dx * way.x + dy * way.y, -0.5, 0.5),
+    clamp(dx * way.y - dy * way.x, -0.5, 0.5),
+    b,
+    openness(p.point.x, p.point.y),
+  )
 })
 
-/** The unshaded scene, in linear light. */
+/** The thin light that the wave of a finished turn carries, `ripple` points past its crest. */
+function frontOf(ripple: number): number {
+  return state.at(vec2(4, 0)).w * exp(-min((ripple * ripple) / (ripple > 0 ? 60 : 1500), 40))
+}
+
+const REACH = 0.16 // of a night, how far the hole may move a point there
+const CLOSE = 0.08 // ...and in the grain, which is finer
+
+/** Which way the Milky Way runs on the screen, in nights a point, and how far it has drifted. */
+function heading() {
+  const c = state.at(vec2(4, 0))
+
+  return { x: clamp(c.x, -1 / TILE, 1 / TILE), y: clamp(c.y, -1 / TILE, 1 / TILE), z: clamp(c.z, 0, 1) }
+}
+
+/** The night behind everything, bent round the hole. */
 const hole = buffer({ float: 16 }, p => {
+  const at = hung()
+  const way = heading()
+  const bent = lens.sample(p.uv)
+  const b = bent.z
+  const open = bent.w
+  const x = p.point.x - at.x
+  const y = p.point.y - at.y
+  const along = x * way.x + y * way.y + way.z
+  const over = x * way.y - y * way.x + HERE
+  // leaning, the sky's texels cross a pixel aslant, which `fwidth` counts for more than they are
+  const spread = max(fwidth(along + bent.x), fwidth(over + bent.y)) * 1692
+  // a look that may land anywhere is a slow one. Where the hole moves the sky by more than this
+  // it also squeezes it so much that the grain is gone, and of the clouds only a hue is left
+  const haze = night.sample(
+    vec2(along + clamp(bent.x, -REACH, REACH), over + clamp(bent.y, -REACH, REACH)),
+    log(max(spread * 0.4375, 1)) * 1.442695,
+  )
+  const fine = grain.sample(
+    vec2((along + clamp(bent.x, -CLOSE, CLOSE)) * GRAIN, (over + clamp(bent.y, -CLOSE, CLOSE)) * GRAIN),
+    log(max(spread, 1)) * 1.442695,
+  )
+  const kept = smoothstep(CLOSE, CLOSE * 0.7, max(max(bent.x, -bent.x), max(bent.y, -bent.y)))
+  // what is thin lets more light through, and dust takes the blue first
+  const thick = (fine.w - 0.5) * 2.5 * kept
+  const light = exp(thick)
+  let r = haze.x * haze.x * haze.x * light
+  let g = haze.y * haze.y * haze.y * light * (1 + thick * 0.12)
+  let l = haze.z * haze.z * haze.z * light * (1 + thick * 0.25)
+  // it glows round the hole and stays low where the text is, and the fire lights what is near it.
+  // Under the text only its brightest places are held back, so that loose words read everywhere
+  const held = 1 / (1 + max(r, max(g, l)) * 7 * max(1 - open * 2.2, 0))
+  const near = exp(-min(b / 7, 40)) * burn() * 2
+  const lit = mix(0.5, 1.7, open)
+  r *= held * (lit + near * work.r)
+  g *= held * (lit + near * work.g)
+  l *= held * (lit + near * work.b)
+  // the galaxy itself is made of stars: a fine dust of them, only where it shines
+  const stars = (fine.x * fine.x * min(9 * g, 2.2) + fine.y * fine.y * 1.7) * kept * crowded(r) * mix(0.55, 1.1, open)
+  const hue = fine.z
+  const sky = smoothstep(RIM, RIM + 0.5, b)
+  const front = b > RIM ? frontOf(sqrt(x * x + y * y) - at.wave) : 0
+
+  return vec4(
+    (r + stars * min(1.68 - hue * 1.25, 1)) * sky + front * (0.25 + work.r),
+    (g + stars * min(0.42 + hue, 1.27 - hue * 0.6)) * sky + front * (0.25 + work.g),
+    (l + stars * min(0.2 + hue * 1.24, 1)) * sky + front * (0.25 + work.b),
+    1,
+  )
+})
+
+/** Stars crowd where the galaxy shines, and dust hides them as it hides the galaxy. */
+function crowded(gas: number): number {
+  return min(0.34 + 5.5 * gas, 1.6)
+}
+
+const RAY_X = 0.951 // the way the Milky Way runs on the screen, right and down
+const RAY_Y = -0.31
+const LAMPS = 90 // the bright stars, at most; the rest of STARS are the middling ones
+const STARS = 900
+
+/**
+ * The stars that stand out, each drawn by itself: whatever the window's sharpness, a star is as
+ * round and as crisp as its pixels allow. They hang over the window and a rim about it, and what
+ * drifts out at one end comes in at the other. The nearer, the brighter and the faster it goes by.
+ * Some of the bright ones are far galaxies instead, seen aslant.
+ */
+const stars = shapes({ count: 4, instances: STARS, cover: 0.12, draw: 'strip', into: hole, blend: 'add' }, (v, i) => {
   const at = stage()
-  const ages = state.at(vec2(0, 0))
-  const mood = {
-    since: ages.y, heat: burn(), tint: smoothstep(0.36, 0.5, work.heat), hue: rgb(work.r, work.g, work.b),
+  const isLamp = i < LAMPS
+  const n = isLamp ? i : i - LAMPS
+  const wide = size.x + 160
+  const high = size.y + 160
+  const h = rolled(n, isLamp ? 1 : 2, 977)
+  const where = rolled(n, isLamp ? 3 : 4, 353)
+  const luck = unsigned(int(h & 1023)) / 1023
+  const isFar = isLamp && luck < 0.16
+  const rank = isLamp ? max((luck - 0.16) / 0.84, 0) : 0.72 + 0.28 * luck
+  // whole laps in both directions, so that the night comes round for them too
+  const laps = PACE * TILE * (isFar ? 1.05 : isLamp ? mix(1.2, 1.5, rank) : mix(1.05, 1.2, luck))
+  const lapsX = floor((laps * RAY_X) / wide + 0.5)
+  const lapsY = floor((laps * RAY_Y) / high + 0.5)
+  const x0 = (fract(unsigned(int(where & 65535)) / 65536 + drifted() * lapsX) - 0.5) * wide + size.x / 2 - at.x
+  const y0 = (fract(unsigned(int(where >>> 16)) / 65536 + drifted() * lapsY) - 0.5) * high + size.y / 2 - at.y
+  // where it would hang if there were no hole, and then where the hole shows it
+  const lean = state.at(vec2(2, 0)).x - ROLL
+  const ex = cos(lean) * x0 - sin(lean) * y0
+  const ey = sin(lean) * x0 + cos(lean) * y0
+  const place = sqrt(ex * ex + ey * ey) / at.unit + 0.01
+  const b = aimedAt(place)
+  const x1 = at.x + (ex * b) / place
+  const y1 = at.y + (ey * b) / place
+  const once = pull.sample(vec2(x1 / size.x, y1 / size.y))
+  const aside = pull.sample(vec2((x1 + once.x * at.unit) / size.x, (y1 + once.y * at.unit) / size.y))
+  const x = x1 + aside.x * at.unit
+  const y = y1 + aside.y * at.unit
+  const isOut = x < -90 || y < -90 || x > size.x + 90 || y > size.y + 90
+
+  if (n > wide * high * (isLamp ? 0.0000148 : 0.000171) || isOut) {
+    return { hide: true }
   }
-  const moves = still > 0.5 ? 0 : 1
-  const aim = pulled(p.point.x, p.point.y)
-  const ripple = rippleAt((p.point.x - at.x) / at.unit, (p.point.y - at.y) / at.unit, ages.y)
-  // the wave carries a thin light of its own
-  const front = moves * exp(-min((ripple * ripple) / (ripple > 0 ? 60 : 1500), 40)) * smoothstep(2.4, 0, ages.y)
-  const { b, sx, sy, qx, qy } = sight(aim, ripple, ages.y)
-  const tilt = 1.395 - aim.nod * 0.16 + moves * 0.02 * sin(TAU * fract(time * 0.01751))
-  const ci = cos(tilt)
-  const si = sin(tilt)
-  const first = atan(ci, -sy * si)
-  const path = orbits.sample(vec2(columnOf(b), first / PI))
+  const open = openness(x, y)
+  const sky = smoothstep(RIM, RIM + 0.5, b)
+  const hue = glowing(unsigned(int(h >>> 24)) / 255)
+  let light = 0
+  let kind = 0
+  let broad = max(0.6 + 0.35 * rank * rank, 0.62 * px)
+  let reach = 4
+  let turned = 0
+  let thin = 1
+  let edge = 4
+
+  if (isFar) {
+    kind = 2
+    broad = 1
+    light = mix(0.22, 1, open)
+    turned = luck * 39
+    thin = 1 / (2 + 9 * luck)
+    edge = 16
+  } else if (isLamp) {
+    // a little of its light comes and goes
+    const beat = still > 0.5 ? 1 : 1 + 0.14 * sin(TAU * fract(time * 0.17 + luck * 9))
+    const power = 0.3 + 2.6 * rank * rank * rank
+    kind = 1
+    broad = max(0.95 + 0.45 * rank, 0.62 * px)
+    light = ((power * beat * 0.9025) / (broad * broad)) * mix(0.22, 1, open)
+    reach = 2 + 9 * rank * rank
+    edge = max(reach * log(max(power * rank * 125, 1.1)), 13)
+  } else {
+    const fourth = rank * rank * rank * rank
+    const paled = min(0.7 / broad, 1)
+    const way = heading()
+    const haze = night.sample(vec2(ex * way.x + ey * way.y + way.z, ex * way.y - ey * way.x + HERE), 3).x
+    light = 4.2 * fourth * (0.05 + 0.95 * fourth * fourth * fourth) * paled * paled * mix(0.55, 1.1, open) *
+      crowded(haze * haze * haze * mix(0.5, 1.7, open))
+    // no wider than it can be seen
+    edge = sqrt(2 * log(max(light * 400, 2)))
+  }
+  if (light * sky < 0.01) {
+    return { hide: true }
+  }
+  // the four rays lie along the Milky Way and across it, a far galaxy any way it likes
+  const cx = isFar ? cos(turned) : RAY_X
+  const cy = isFar ? sin(turned) : RAY_Y
+  let u = (mod(v, 2) < 0.5 ? -1 : 1) * edge
+  let w = (v < 1.5 ? -1 : 1) * edge
+
+  if (kind > 0.5 && kind < 1.5) {
+    // stood on its corner, a square reaches as far along the rays with half the ground
+    u = v < 0.5 ? -edge : v > 2.5 ? edge : 0
+    w = v < 0.5 || v > 2.5 ? 0 : v < 1.5 ? -edge : edge
+  }
+
+  return {
+    at: vec2(
+      ((x + (cx * u - cy * w * thin) * broad) / size.x) * 2 - 1,
+      ((y + (cy * u + cx * w * thin) * broad) / size.y) * 2 - 1,
+    ),
+    a: vec4(u, w, kind, kind > 0.5 && kind < 1.5 ? reach : edge),
+    b: vec4(hue.r * light * sky, hue.g * light * sky, hue.b * light * sky, kind > 0.5 && kind < 1.5 ? rank : edge),
+  }
+}, s => {
+  const ax = s.a.x < 0 ? -s.a.x : s.a.x
+  const ay = s.a.y < 0 ? -s.a.y : s.a.y
+  const near = ax * ax + ay * ay
+  let k = exp(-min(near / 2, 40))
+
+  if (s.a.z > 1.5) {
+    k = 0.32 * exp(-min(sqrt(near) / 3.6, 40)) + 1.1 * exp(-min(near / 2.4, 40))
+  } else if (s.a.z > 0.5) {
+    // a hard core, a halo in the star's own colour, and the four rays a telescope gives it
+    const reach = s.a.w
+    const rays = exp(-min(ax / reach + ay * ay * 1.2, 40)) + exp(-min(ay / reach + ax * ax * 1.2, 40))
+    const halo = 1 / (1 + near / 14)
+    k = 2.6 * k + 0.26 * halo * halo + 0.5 * s.b.w * rays
+  }
+
+  return vec4(s.b.x * k, s.b.y * k, s.b.z * k, 0)
+})
+
+const COLUMNS = 29 // of corners along the disk, one hole radius apart
+
+/** How far the disk's images reach above and below the hole there, held as usual and tipped to us. */
+const outline = table([
+  [7, 5.5, 7.45, 5.3], [6.9, 5.4, 7.35, 5.2], [6.8, 5.2, 7.25, 5], [6.6, 4.7, 7.05, 4.5],
+  [6.2, 3.8, 6.75, 3.6], [5.7, 2.7, 6.35, 3.3], [5.1, 2.7, 5.85, 3.2], [4.5, 2.5, 5.25, 3],
+  [3.9, 2.4, 4.65, 2.9], [3.3, 2.2, 4.15, 2.6], [2.7, 2, 3.55, 2.4], [2.3, 1.8, 2.95, 2],
+  [1.8, 1.5, 2.35, 1.6], [1.2, 0.9, 1.55, 0.9], [0.5, 0.5, 0.5, 0.5],
+])
+
+/**
+ * The disk of fire. A ray meets its plane every half turn: first the disk itself, bent up over the
+ * top, then its underside, seen below and squeezed. Later images are thinner than the rim's own
+ * ring. Only the part of the window that these can reach is drawn.
+ */
+const disk = shapes({ count: 2 * COLUMNS, cover: 0.28, draw: 'strip', into: hole }, v => {
+  const at = stage()
+  const pose = state.at(vec2(2, 0))
+  const rx = floor(v / 2) - (COLUMNS - 1) / 2
+  const row = outline.at(rx < 0 ? -rx : rx)
+  const tipped = clamp((1.395 - pose.y) / 0.1, 0, 1)
+  const ry = mod(v, 2) < 0.5 ? -mix(row.y, row.w, tipped) : mix(row.x, row.z, tipped)
+  const c = cos(pose.x)
+  const s = sin(pose.x)
+  const tint = smoothstep(0.36, 0.5, work.heat)
+  const heat = mix(0.35, 1, burn())
+
+  return {
+    at: vec2(
+      ((at.x - at.unit * (c * rx + s * ry)) / size.x) * 2 - 1,
+      ((at.y + at.unit * (c * ry - s * rx)) / size.y) * 2 - 1,
+    ),
+    a: vec4(c, s, cos(pose.y), sin(pose.y)),
+    b: vec4(
+      heat * mix(1.25, work.r * (work.r * 1.1 + 0.15), tint),
+      heat * mix(0.6, work.g * (work.g * 1.1 + 0.15), tint),
+      heat * mix(0.22, work.b * (work.b * 1.1 + 0.15), tint),
+      state.at(vec2(0, 0)).x,
+    ),
+  }
+}, s => {
+  const at = hung()
+  const bent = pull.sample(s.uv)
+  const x0 = (s.point.x - at.x) / at.unit
+  const y0 = (s.point.y - at.y) / at.unit
+  const x = x0 - bent.x
+  const y = y0 - bent.y
+  // mirrored, so that the side that comes at us, the bright one, is the one away from the text
+  const rx = -(s.a.x * x + s.a.y * y)
+  const ry = s.a.x * y - s.a.y * x
+  const b = max(sqrt(rx * rx + ry * ry), 0.0001)
+  const sx = rx / b
+  const sy = ry / b
+  const path = orbits.sample(vec2(columnOf(b), atan(s.a.z, -sy * s.a.w) / PI))
+  // where on the disk the ray lands, as an angle: half a turn later it is on the far side of it
+  const wide = 1 / sqrt(s.a.z * s.a.z * sx * sx + sy * sy)
+  const ax = s.a.z * sx * wide
+  const ay = -sy * wide
+  const turn = atan(ay, ax) / TAU
+  const r1 = 1 / clamp(path.x, 0.05, 1)
+  const r2 = 1 / clamp(path.y, 0.05, 1)
+  // across the strands the weave must be smooth, and along them less will do
+  const long = (fwidth(ax) + fwidth(ay)) * 50
+  const lod1 = log(max(max((fwidth(r1) * 320) / BOLT, long), 1)) * 1.442695
+  const lod2 = log(max(max((fwidth(r2) * 320) / BOLT, long), 1)) * 1.442695
   const sum = rgb(0, 0, 0)
   let through = 1
 
-  // a ray meets the disk's plane every half turn: first the disk itself, bent up over the top,
-  // then its underside, seen below and squeezed, for which a small blur of the skin will do.
-  // Later images are thinner than the rim's own ring.
-  for (let k = 0; k < 2; k++) {
-    const turned = first + k * PI
-    const u = k === 0 ? path.x : path.y
-    const r = 1 / clamp(u, 0.05, 1)
-    const px = r * sin(turned) * sx
-    const py = r * (cos(turned) * si - sin(turned) * sy * ci)
-    // how many texels of the skin a pixel spans: 163 a unit of angle, 374 a unit of log distance
-    const blur = log(max((max(fwidth(px), fwidth(py)) / r) * 220, 1)) * 1.442695
-
-    if (u > 1 / OUTER && u < 1 / INNER && through > 0.004) {
-      const f = fire(r, atan(py, px), sx * b * si, k === 0 ? blur : max(blur, 3), mood)
-      const share = through * (k === 0 ? 1 : 0.9)
-      sum.r += share * f.r
-      sum.g += share * f.g
-      sum.b += share * f.b
-      through *= 1 - f.cover
-    }
+  if (path.x > 1 / OUTER && path.x < 1 / INNER) {
+    const f = fire(r1, turn, sx * b * s.a.w, s.b.w, lod1)
+    sum.r = f.r
+    sum.g = f.g
+    sum.b = f.b
+    through = 1 - f.cover
   }
-  // the disk hides the night, but not what glows before it
-  const glow = lights.sample(p.uv)
-
-  if (b > RIM) {
-    const sky = through * smoothstep(RIM, RIM + 0.5, b)
-    const spread = max(fwidth(qx), fwidth(qy))
-    const open = openness(p.point.x, p.point.y)
-    const { t, over, drift } = skyward(qx, qy)
-    const gas = gasAt(t + drift * 8, over, spread)
-    // it glows round the hole and stays low where the text is, and the fire lights what is near it
-    const lit = mix(0.5, 1.7, open)
-    const near = exp(-min(b / 7, 40)) * mood.heat * 2
-    // under the text only its brightest places are held back, so that loose words read everywhere
-    const held = 1 / (1 + max(gas.r, max(gas.g, gas.b)) * 7 * max(1 - open * 2.2, 0))
-    gas.r *= held * (lit + near * work.r)
-    gas.g *= held * (lit + near * work.g)
-    gas.b *= held * (lit + near * work.b)
-    const seen = rgb(0, 0, 0)
-    // the galaxy itself is made of stars: a fine dust of them, only where it shines
-    scatter(fract(t + drift * 8), over, 420, 733, spread, min(9 * gas.g, 2.2), seen)
-    scatter(fract(t + drift * 8), over, 200, 11, spread, 1.7, seen)
-    scatter(fract(t + drift * 9), over, 76, 401, spread, 4.2, seen)
-    const lamps = rgb(0, 0, 0)
-    beacons(fract(t + drift * 11), over, spread, lamps)
-    // stars crowd where the galaxy shines, and dust hides them as it hides the galaxy
-    const sharp = sky * mix(0.55, 1.1, open) * min(0.34 + 5.5 * gas.r, 1.6)
-    const bright = sky * mix(0.22, 1, open)
-    sum.r += gas.r * sky + seen.r * sharp + lamps.r * bright
-    sum.g += gas.g * sky + seen.g * sharp + lamps.g * bright
-    sum.b += gas.b * sky + seen.b * sharp + lamps.b * bright
+  if (path.y > 1 / OUTER && path.y < 1 / INNER && through > 0.004) {
+    const f = fire(r2, turn + 0.5, sx * b * s.a.w, s.b.w, lod2)
+    sum.r += through * 0.9 * f.r
+    sum.g += through * 0.9 * f.g
+    sum.b += through * 0.9 * f.b
+    through *= 1 - f.cover
   }
   // the light that all but fell in: a hair-thin ring on the shadow's edge
   const off = (b - RIM * 1.004) / 0.017
-  const ring = exp(-min(off * off, 40)) * (0.5 + 0.5 * smoothstep(1, -1, sx)) * mix(0.35, 1, mood.heat)
-  const light = front * (b > RIM ? 0.2 : 0)
-  sum.r += ring * mix(1.25, mood.hue.r * (mood.hue.r * 1.1 + 0.15), mood.tint)
-  sum.g += ring * mix(0.6, mood.hue.g * (mood.hue.g * 1.1 + 0.15), mood.tint)
-  sum.b += ring * mix(0.22, mood.hue.b * (mood.hue.b * 1.1 + 0.15), mood.tint)
-  sum.r += light * (0.25 + mood.hue.r)
-  sum.g += light * (0.25 + mood.hue.g)
-  sum.b += light * (0.25 + mood.hue.b)
-  sum.r += glow.x
-  sum.g += glow.y
-  sum.b += glow.z
+  const ring = exp(-min(off * off, 40)) * (0.5 + 0.5 * smoothstep(1, -1, sx))
+  // the wave of a finished turn passes before the disk as before the night
+  const front = b > RIM ? frontOf(sqrt(x0 * x0 + y0 * y0) * at.unit - at.wave) * (1 - through) : 0
+  sum.r += ring * s.b.x + front * (0.25 + work.r)
+  sum.g += ring * s.b.y + front * (0.25 + work.g)
+  sum.b += ring * s.b.z + front * (0.25 + work.b)
 
-  return vec4(max(sum.r, 0), max(sum.g, 0), max(sum.b, 0), 1)
+  return vec4(sum.r, sum.g, sum.b, 1 - through)
+})
+
+const PAIRS = 24 // of corners along the trail of a star on its way in
+const GLOW = 56 // points from the head of a star to where its glow ends
+
+/**
+ * The stars on their way in. Each follows a spiral from where it set off to the disk's near end,
+ * faster and faster, and the hole's tide draws it out into threads as it comes. The first half of
+ * these are the trails, ribbons laid along the spiral, and the others the heads.
+ */
+const comets = shapes({ count: 2 * PAIRS, instances: 2 * COMETS, cover: 0.13, draw: 'strip', into: hole, blend: 'add' }, (v, i) => {
+  const at = stage()
+  const c = state.at(vec2(mod(i, COMETS), 1))
+
+  if (c.w <= 0 || c.y <= 0 || (i >= COMETS && v > 3.5)) {
+    return { hide: true }
+  }
+  const s = min(c.y / FLY, 1)
+  const turn = mod(-c.x, TAU)
+  const sweep = turn < 0.6 ? turn + TAU : turn
+  const gone = max(pow(s, 1.8), 0.0001)
+  const side = mod(v, 2) < 0.5 ? -1 : 1
+  const long = mix(45, 330, s)
+  // how far behind the head, as an angle: the trail starts a little before it
+  const nose = spiral(c.w, sweep, gone)
+  const last = min(sweep * gone, (4.6 * long) / (nose.pace * at.unit))
+  const behind = i < COMETS ? mix(-4 / (nose.pace * at.unit), last, floor(v / 2) / (PAIRS - 1)) : 0
+  const trail = gone - behind / sweep
+  const here = spiral(c.w, sweep, max(trail, 0.0001))
+  const angle = c.x + sweep * trail
+  const along = behind * here.pace * at.unit
+  const torn = smoothstep(0.3, 1, s)
+  const half = 2.3 * mix(5, 9, torn) * (1 + (max(along, 0) / long) * 1.5 * torn) * side
+  let across = cos(angle) * here.path + ((here.slope * sin(angle) + here.path * cos(angle)) / here.pace) * (half / at.unit)
+  let up = sin(angle) * here.path - ((here.slope * cos(angle) - here.path * sin(angle)) / here.pace) * (half / at.unit)
+  let a = vec4(along, half, s, max(trail, 0))
+
+  if (i >= COMETS) {
+    const tall = v < 1.5 ? -GLOW : GLOW
+    across = cos(angle) * here.path + (side * GLOW) / at.unit
+    up = sin(angle) * here.path + tall / at.unit
+    a = vec4(side * GLOW, tall, -1, 0)
+  }
+  const k = smoothstep(0, 0.1, s) * smoothstep(1, 0.84, s)
+  const x = at.x - at.unit * (cos(rocked()) * across + sin(rocked()) * up)
+  const y = at.y + at.unit * (cos(rocked()) * up - sin(rocked()) * across)
+
+  return {
+    at: vec2((x / size.x) * 2 - 1, (y / size.y) * 2 - 1),
+    a,
+    b: vec4(mod(c.z, 256) / 255, mod(floor(c.z / 256), 256) / 255, floor(c.z / 65536) / 255, k),
+  }
+}, p => {
+  const s = p.a.z
+  let light = 0
+  let core = 0
+
+  if (s < 0) {
+    const near = p.a.x * p.a.x + p.a.y * p.a.y
+    core = exp(-min(near / 22, 40)) * 5
+    light = (1.6 / ((1 + near / 240) * (1 + near / 240))) * smoothstep(GLOW * GLOW, GLOW * GLOW * 0.3, near)
+  } else {
+    const torn = smoothstep(0.3, 1, s)
+    const tail = max(p.a.x, 0) / mix(45, 330, s)
+    const off = p.a.y / (mix(5, 9, torn) * (1 + tail * 1.5 * torn))
+    const strands = mix(1, 0.35 + 1.1 * pow(0.5 + 0.5 * cos(off * 5.2 + tail * 3), 2), torn)
+    const isBehind = smoothstep(0, 0.3 * pow(max(s, 0.0001), 1.8) + 0.002, p.a.w) * smoothstep(-3, 3, p.a.x)
+    light = isBehind * exp(-min(tail + off * off, 40)) * strands * 1.7
+  }
+
+  return vec4(
+    p.b.w * (light * (p.b.x * 1.3 + 0.12) + core),
+    p.b.w * (light * (p.b.y * 1.3 + 0.12) + core),
+    p.b.w * (light * (p.b.z * 1.3 + 0.12) + core),
+    0,
+  )
+})
+
+/** The spiral a star comes in by, `gone` of the way along: how far out, how steep and how fast. */
+function spiral(from: number, sweep: number, gone: number) {
+  const path = mix(from, ARRIVE, pow(gone, 0.6))
+  const slope = ((ARRIVE - from) * 0.6 * pow(max(gone, 0.01), -0.4)) / sweep
+
+  return { path, slope, pace: sqrt(path * path + slope * slope) }
+}
+
+/** The poles lit: two beams along the disk's axis, with knots running out along them. */
+const beams = shapes({ count: 4, instances: 2, cover: 0.1, draw: 'strip', into: hole, blend: 'add' }, (v, i) => {
+  const at = stage()
+
+  if (state.at(vec2(0, 0)).z >= JETS) {
+    return { hide: true }
+  }
+  // the lower one goes out above the display, so it is drawn no further
+  const high = v < 1.5 ? 1.4 : i < 0.5 ? 40 : clamp((at.y - 260) / at.unit, 1.5, 40)
+  const across = (mod(v, 2) < 0.5 ? -1 : 1) * (0.62 + 0.15 * high)
+  const up = i < 0.5 ? high : -high
+
+  return {
+    at: vec2(
+      ((at.x - at.unit * (cos(rocked()) * across + sin(rocked()) * up)) / size.x) * 2 - 1,
+      ((at.y + at.unit * (cos(rocked()) * up - sin(rocked()) * across)) / size.y) * 2 - 1,
+    ),
+    a: vec4(across, high, 0, 0),
+  }
+}, p => {
+  const since = state.at(vec2(0, 0)).z
+  const high = p.a.y
+  const power = smoothstep(0, 0.4, since) * smoothstep(JETS, JETS * 0.5, since)
+  const reach = since * 40
+  const off = p.a.x - sin(high * 0.3 - since * 3) * 0.007 * high
+  const q = off / (0.24 + 0.05 * high)
+  const knots = 0.72 + 0.28 * sin(high * 1.05 - since * 11)
+  // the display stands at the foot of the gutter: the lower beam ends above it
+  const k = power * smoothstep(1.5, 3.4, high) * smoothstep(reach + 3, reach - 3, high) * exp(-high / 11) * knots *
+    smoothstep(310, 500, p.point.y)
+  const body = exp(-min(q * q, 40)) * 1.1 * k
+  const line = exp(-min((q * q) / 0.09, 40)) * 3.4 * k
+
+  return vec4(
+    body * (0.2 + work.r) + line * 0.85,
+    body * (0.32 + work.g) + line * 0.95,
+    body * (0.75 + work.b) + line * 1.1,
+    0,
+  )
 })
 
 /** What shines enough to spill over, small, with every blur of it down to nothing. */
@@ -941,8 +1253,8 @@ function soft(x: number, y: number, lod: number, gain: number, onto: Rgb) {
   }
 }
 
-/** All the blurs together. Nothing in them is sharp, so a quarter of the points is plenty. */
-const bloom = buffer({ scale: 0.25, float: 16 }, p => {
+/** All the blurs together. Nothing in them is sharp, so a fifth of the points is plenty. */
+const bloom = buffer({ scale: 0.2, float: 16 }, p => {
   const sum = rgb(0, 0, 0)
   soft(p.uv.x, p.uv.y, 1, 0.15, sum)
   soft(p.uv.x, p.uv.y, 2.5, 0.16, sum)
@@ -974,4 +1286,9 @@ const view = picture(p => {
   )
 })
 
-export default shader({ fps: 60, passes: [orbits, weave, night, grain, state, skin, lights, hole, spill, bloom, view] })
+export default shader({
+  fps: 60,
+  passes: [
+    orbits, weave, night, grain, state, fuel, wake, pull, lens, hole, stars, disk, comets, beams, spill, bloom, view,
+  ],
+})
